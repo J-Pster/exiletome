@@ -137,3 +137,12 @@ export interface BuildPlannerFileEntry {
   passives_count: number;
   skills_count: number;
 }
+
+export interface GggCharacterSummary {
+  id: string | null;
+  name: string;
+  realm: string | null;
+  class: string;
+  league: string | null;
+  level: number;
+}

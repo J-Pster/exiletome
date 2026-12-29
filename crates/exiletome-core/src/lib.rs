@@ -118,6 +118,25 @@ Velocidade de Conjuração aumentada em 14%
         assert_eq!(item.explicits.len(), 3);
         assert_eq!(item.runes_and_enchants.len(), 1);
 
+        // PoE 2 inline PT-BR `Requer:` requirement line must not leak into explicit mods
+        let pt_inline_req = r#"Classe do Item: Peitorais
+Raridade: Raro
+Véu da Carniça
+Placas do Saqueador
+--------
+Nível do Item: 19
+--------
+Requer: Nível 16, 28 For
+--------
++31 de vida máxima
++10% à resistência a dano de fogo (rune)
+"#;
+        let parsed_body = parse_poe2_clipboard_item(pt_inline_req, None).unwrap();
+        assert_eq!(parsed_body.slot, GearSlot::BodyArmour);
+        assert_eq!(parsed_body.requirements, vec!["Nível 16, 28 For"]);
+        assert_eq!(parsed_body.explicits, vec!["+31 de vida máxima"]);
+        assert_eq!(parsed_body.runes_and_enchants.len(), 1);
+
         assert!(!is_poe_clipboard_item("hello world not an item"));
     }
 

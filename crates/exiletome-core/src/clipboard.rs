@@ -232,8 +232,18 @@ pub fn parse_poe2_clipboard_item(
             continue;
         }
 
-        // Requirements section
-        if first.starts_with("Requirements:") || first.starts_with("Requisitos:") {
+        // Requirements section (multi-line or PoE 2 inline `Requires: Level 16, 28 Str` / `Requer: Nível 16, 28 For`)
+        if first.starts_with("Requirements:")
+            || first.starts_with("Requisitos:")
+            || first.starts_with("Requires:")
+            || first.starts_with("Requer:")
+        {
+            if let Some((_, rest)) = first.split_once(':') {
+                let trimmed = rest.trim();
+                if !trimmed.is_empty() {
+                    requirements.push(trimmed.to_string());
+                }
+            }
             for l in sec.iter().skip(1) {
                 requirements.push((*l).to_string());
             }

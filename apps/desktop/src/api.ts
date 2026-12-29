@@ -4,6 +4,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import {
   BuildPlannerFileEntry,
   EquippedItem,
+  GggCharacterSummary,
   LiveCharacterSnapshot,
   OAuthConfigState,
   RuntimeStatus,
@@ -159,6 +160,11 @@ export async function startOAuthFlow(): Promise<string> {
     window.open(authorize_url, '_blank', 'noopener,noreferrer');
   }
   return authorize_url;
+}
+
+export async function fetchOAuthCharacters(): Promise<GggCharacterSummary[]> {
+  const res = await apiJson<{ characters: GggCharacterSummary[] }>('/api/oauth/characters');
+  return res.characters ?? [];
 }
 
 export async function syncViaGggOAuth(characterName: string): Promise<{
