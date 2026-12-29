@@ -1,0 +1,97 @@
+name: Bug Report
+description: Report a bug, parser mismatch, or unexpected behavior in ExileTome
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please include the details below so we can reproduce and fix it quickly.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+      placeholder: Describe what went wrong...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal steps to reproduce the issue (include sample `Client.txt` line or `Ctrl+C` item tooltip if parser-related).
+      placeholder: |
+        1. Open ExileTome Desktop
+        2. Copy item with Ctrl+C in PoE 2 (or paste PoB2 code)
+        3. Observe error or wrong slot assignment
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - Client.txt Watcher & Passive Tree Parser
+        - Ctrl+C Item Clipboard Parser
+        - Path of Building 2 Importer (pobb.in / XML)
+        - Official GGG OAuth 2.1 Sync
+        - Native BuildPlanner (.build) Export
+        - Embedded Rust Local API (127.0.0.1:48721)
+        - Desktop App UI (Tauri v2 / React)
+        - Mobile App (Expo / React Native)
+        - Installer / Packaging (.deb / .msi / .dmg)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System & PoE 2 Install
+      options:
+        - Linux (Steam / Proton)
+        - Windows (Steam)
+        - Windows (Standalone)
+        - macOS
+        - Android / iOS (Mobile Companion)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: game_language
+    attributes:
+      label: Path of Exile 2 Client Language
+      options:
+        - English (EN)
+        - Portuguese (PT-BR)
+        - Other
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: ExileTome Version / Commit SHA
+      placeholder: e.g., 0.2.0 or main@3c31e53
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs, Sample Tooltip, or Screenshots
+      description: Paste any sanitized log lines, item text, or error output (never include OAuth tokens).
+      render: shell
+    validations:
+      required: false

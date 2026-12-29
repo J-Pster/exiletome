@@ -59,7 +59,10 @@ pub fn format_ggg_user_agent(client_id: &str, contact_email: &str) -> Result<Str
     if cid.is_empty() {
         return Err(OAuthError::MissingClientId);
     }
-    Ok(format!("OAuth {cid}/0.2.0 (contact: {})", contact_email.trim()))
+    Ok(format!(
+        "OAuth {cid}/0.2.0 (contact: {})",
+        contact_email.trim()
+    ))
 }
 
 /// Generates an RFC 7636 PKCE S256 verifier, challenge, state, and GGG OAuth 2.1 authorization URL.

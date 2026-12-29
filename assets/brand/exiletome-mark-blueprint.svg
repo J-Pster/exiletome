@@ -1,0 +1,188 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" fill="none">
+  <title>ExileTome Blueprint</title>
+  <rect width="1000" height="1000" fill="#0F1115"/>
+  <g opacity="0.24">
+    <g>
+      <g id="exiletome-facets">
+        <polygon id="page-wing-outer-left" points="176,250 308,304 278,330 192,298 168,526 218,666 182,682 136,534 156,286" fill="#A2AAB6"/>
+        <polygon id="page-wing-outer-right" points="844,286 864,534 818,682 782,666 832,526 808,298 722,330 692,304 824,250" fill="#A2AAB6"/>
+        <polygon id="page-folio-shadow-left" points="284,632 462,702 462,754 256,672" fill="#A2AAB6"/>
+        <polygon id="page-folio-shadow-right" points="744,672 538,754 538,702 716,632" fill="#A2AAB6"/>
+        <polygon id="spine-keystone" points="500,766 460,796 500,816 540,796" fill="#A2AAB6"/>
+        <polygon id="page-wing-mid-left" points="222,314 434,396 448,434 252,362 226,520 268,646 232,660 190,524" fill="#FFFFFF"/>
+        <polygon id="page-wing-mid-right" points="810,524 768,660 732,646 774,520 748,362 552,434 566,396 778,314" fill="#FFFFFF"/>
+        <polygon id="page-folio-front-left" points="272,394 454,464 462,678 306,616 258,514" fill="#FFFFFF"/>
+        <polygon id="page-folio-front-right" points="742,514 694,616 538,678 546,464 728,394" fill="#FFFFFF"/>
+        <polygon id="codex-brass-dart-left" points="186,224 276,262 244,276 176,246" fill="#D6A954"/>
+        <polygon id="codex-brass-dart-right" points="824,246 756,276 724,262 814,224" fill="#D6A954"/>
+        <polygon id="compass-wing-flare-left" points="424,304 292,336 424,368 406,336" fill="#D6A954"/>
+        <polygon id="compass-wing-flare-right" points="594,336 576,368 708,336 576,304" fill="#D6A954"/>
+        <polygon id="compass-spire-top" points="500,108 452,262 500,232 548,262" fill="#D6A954"/>
+        <polygon id="compass-spire-bottom" points="500,438 456,412 478,668 500,752 522,668 544,412" fill="#D6A954"/>
+        <polygon id="spine-chevron-outer" points="500,818 232,700 192,720 334,804 500,886 666,804 808,720 768,700" fill="#D6A954"/>
+        <polygon id="oracle-emerald-gem" points="500,268 442,336 500,404 558,336" fill="#5DB075"/>
+      </g>
+    </g>
+  </g>
+  <g id="exiletome-blueprint-guides" pointer-events="none">
+    <g stroke="#38BDF8" stroke-opacity="0.14" stroke-width="1">
+      <line x1="50" y1="0" x2="50" y2="1000"/>
+      <line x1="0" y1="50" x2="1000" y2="50"/>
+      <line x1="100" y1="0" x2="100" y2="1000"/>
+      <line x1="0" y1="100" x2="1000" y2="100"/>
+      <line x1="150" y1="0" x2="150" y2="1000"/>
+      <line x1="0" y1="150" x2="1000" y2="150"/>
+      <line x1="200" y1="0" x2="200" y2="1000"/>
+      <line x1="0" y1="200" x2="1000" y2="200"/>
+      <line x1="250" y1="0" x2="250" y2="1000"/>
+      <line x1="0" y1="250" x2="1000" y2="250"/>
+      <line x1="300" y1="0" x2="300" y2="1000"/>
+      <line x1="0" y1="300" x2="1000" y2="300"/>
+      <line x1="350" y1="0" x2="350" y2="1000"/>
+      <line x1="0" y1="350" x2="1000" y2="350"/>
+      <line x1="400" y1="0" x2="400" y2="1000"/>
+      <line x1="0" y1="400" x2="1000" y2="400"/>
+      <line x1="450" y1="0" x2="450" y2="1000"/>
+      <line x1="0" y1="450" x2="1000" y2="450"/>
+      <line x1="500" y1="0" x2="500" y2="1000"/>
+      <line x1="0" y1="500" x2="1000" y2="500"/>
+      <line x1="550" y1="0" x2="550" y2="1000"/>
+      <line x1="0" y1="550" x2="1000" y2="550"/>
+      <line x1="600" y1="0" x2="600" y2="1000"/>
+      <line x1="0" y1="600" x2="1000" y2="600"/>
+      <line x1="650" y1="0" x2="650" y2="1000"/>
+      <line x1="0" y1="650" x2="1000" y2="650"/>
+      <line x1="700" y1="0" x2="700" y2="1000"/>
+      <line x1="0" y1="700" x2="1000" y2="700"/>
+      <line x1="750" y1="0" x2="750" y2="1000"/>
+      <line x1="0" y1="750" x2="1000" y2="750"/>
+      <line x1="800" y1="0" x2="800" y2="1000"/>
+      <line x1="0" y1="800" x2="1000" y2="800"/>
+      <line x1="850" y1="0" x2="850" y2="1000"/>
+      <line x1="0" y1="850" x2="1000" y2="850"/>
+      <line x1="900" y1="0" x2="900" y2="1000"/>
+      <line x1="0" y1="900" x2="1000" y2="900"/>
+      <line x1="950" y1="0" x2="950" y2="1000"/>
+      <line x1="0" y1="950" x2="1000" y2="950"/>
+    </g>
+    <rect x="136" y="108" width="728" height="778" fill="none" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="2" stroke-dasharray="10 8"/>
+    <line x1="500" y1="30" x2="500" y2="970" stroke="#D6A954" stroke-opacity="0.85" stroke-width="2.5" stroke-dasharray="14 8"/>
+    <circle cx="500" cy="336" r="228" fill="none" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <circle cx="500" cy="336" r="92" fill="none" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.5"/>
+    <g fill="none" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1.4">
+      <polygon points="176,250 308,304 278,330 192,298 168,526 218,666 182,682 136,534 156,286"/>
+      <polygon points="844,286 864,534 818,682 782,666 832,526 808,298 722,330 692,304 824,250"/>
+      <polygon points="284,632 462,702 462,754 256,672"/>
+      <polygon points="744,672 538,754 538,702 716,632"/>
+      <polygon points="500,766 460,796 500,816 540,796"/>
+      <polygon points="222,314 434,396 448,434 252,362 226,520 268,646 232,660 190,524"/>
+      <polygon points="810,524 768,660 732,646 774,520 748,362 552,434 566,396 778,314"/>
+      <polygon points="272,394 454,464 462,678 306,616 258,514"/>
+      <polygon points="742,514 694,616 538,678 546,464 728,394"/>
+      <polygon points="186,224 276,262 244,276 176,246"/>
+      <polygon points="824,246 756,276 724,262 814,224"/>
+      <polygon points="424,304 292,336 424,368 406,336"/>
+      <polygon points="594,336 576,368 708,336 576,304"/>
+      <polygon points="500,108 452,262 500,232 548,262"/>
+      <polygon points="500,438 456,412 478,668 500,752 522,668 544,412"/>
+      <polygon points="500,818 232,700 192,720 334,804 500,886 666,804 808,720 768,700"/>
+      <polygon points="500,268 442,336 500,404 558,336"/>
+    </g>
+    <g fill="#D6A954" stroke="#0F1115" stroke-width="1.5">
+      <circle cx="176" cy="250" r="3.6"/>
+      <circle cx="308" cy="304" r="3.6"/>
+      <circle cx="278" cy="330" r="3.6"/>
+      <circle cx="192" cy="298" r="3.6"/>
+      <circle cx="168" cy="526" r="3.6"/>
+      <circle cx="218" cy="666" r="3.6"/>
+      <circle cx="182" cy="682" r="3.6"/>
+      <circle cx="136" cy="534" r="3.6"/>
+      <circle cx="156" cy="286" r="3.6"/>
+      <circle cx="844" cy="286" r="3.6"/>
+      <circle cx="864" cy="534" r="3.6"/>
+      <circle cx="818" cy="682" r="3.6"/>
+      <circle cx="782" cy="666" r="3.6"/>
+      <circle cx="832" cy="526" r="3.6"/>
+      <circle cx="808" cy="298" r="3.6"/>
+      <circle cx="722" cy="330" r="3.6"/>
+      <circle cx="692" cy="304" r="3.6"/>
+      <circle cx="824" cy="250" r="3.6"/>
+      <circle cx="284" cy="632" r="3.6"/>
+      <circle cx="462" cy="702" r="3.6"/>
+      <circle cx="462" cy="754" r="3.6"/>
+      <circle cx="256" cy="672" r="3.6"/>
+      <circle cx="744" cy="672" r="3.6"/>
+      <circle cx="538" cy="754" r="3.6"/>
+      <circle cx="538" cy="702" r="3.6"/>
+      <circle cx="716" cy="632" r="3.6"/>
+      <circle cx="500" cy="766" r="3.6"/>
+      <circle cx="460" cy="796" r="3.6"/>
+      <circle cx="500" cy="816" r="3.6"/>
+      <circle cx="540" cy="796" r="3.6"/>
+      <circle cx="222" cy="314" r="3.6"/>
+      <circle cx="434" cy="396" r="3.6"/>
+      <circle cx="448" cy="434" r="3.6"/>
+      <circle cx="252" cy="362" r="3.6"/>
+      <circle cx="226" cy="520" r="3.6"/>
+      <circle cx="268" cy="646" r="3.6"/>
+      <circle cx="232" cy="660" r="3.6"/>
+      <circle cx="190" cy="524" r="3.6"/>
+      <circle cx="810" cy="524" r="3.6"/>
+      <circle cx="768" cy="660" r="3.6"/>
+      <circle cx="732" cy="646" r="3.6"/>
+      <circle cx="774" cy="520" r="3.6"/>
+      <circle cx="748" cy="362" r="3.6"/>
+      <circle cx="552" cy="434" r="3.6"/>
+      <circle cx="566" cy="396" r="3.6"/>
+      <circle cx="778" cy="314" r="3.6"/>
+      <circle cx="272" cy="394" r="3.6"/>
+      <circle cx="454" cy="464" r="3.6"/>
+      <circle cx="462" cy="678" r="3.6"/>
+      <circle cx="306" cy="616" r="3.6"/>
+      <circle cx="258" cy="514" r="3.6"/>
+      <circle cx="742" cy="514" r="3.6"/>
+      <circle cx="694" cy="616" r="3.6"/>
+      <circle cx="538" cy="678" r="3.6"/>
+      <circle cx="546" cy="464" r="3.6"/>
+      <circle cx="728" cy="394" r="3.6"/>
+      <circle cx="186" cy="224" r="3.6"/>
+      <circle cx="276" cy="262" r="3.6"/>
+      <circle cx="244" cy="276" r="3.6"/>
+      <circle cx="176" cy="246" r="3.6"/>
+      <circle cx="824" cy="246" r="3.6"/>
+      <circle cx="756" cy="276" r="3.6"/>
+      <circle cx="724" cy="262" r="3.6"/>
+      <circle cx="814" cy="224" r="3.6"/>
+      <circle cx="424" cy="304" r="3.6"/>
+      <circle cx="292" cy="336" r="3.6"/>
+      <circle cx="424" cy="368" r="3.6"/>
+      <circle cx="406" cy="336" r="3.6"/>
+      <circle cx="594" cy="336" r="3.6"/>
+      <circle cx="576" cy="368" r="3.6"/>
+      <circle cx="708" cy="336" r="3.6"/>
+      <circle cx="576" cy="304" r="3.6"/>
+      <circle cx="500" cy="108" r="3.6"/>
+      <circle cx="452" cy="262" r="3.6"/>
+      <circle cx="500" cy="232" r="3.6"/>
+      <circle cx="548" cy="262" r="3.6"/>
+      <circle cx="500" cy="438" r="3.6"/>
+      <circle cx="456" cy="412" r="3.6"/>
+      <circle cx="478" cy="668" r="3.6"/>
+      <circle cx="500" cy="752" r="3.6"/>
+      <circle cx="522" cy="668" r="3.6"/>
+      <circle cx="544" cy="412" r="3.6"/>
+      <circle cx="500" cy="818" r="3.6"/>
+      <circle cx="232" cy="700" r="3.6"/>
+      <circle cx="192" cy="720" r="3.6"/>
+      <circle cx="334" cy="804" r="3.6"/>
+      <circle cx="500" cy="886" r="3.6"/>
+      <circle cx="666" cy="804" r="3.6"/>
+      <circle cx="808" cy="720" r="3.6"/>
+      <circle cx="768" cy="700" r="3.6"/>
+      <circle cx="500" cy="268" r="3.6"/>
+      <circle cx="442" cy="336" r="3.6"/>
+      <circle cx="500" cy="404" r="3.6"/>
+      <circle cx="558" cy="336" r="3.6"/>
+    </g>
+  </g>
+</svg>

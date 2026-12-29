@@ -27,13 +27,28 @@ fn main() {
     println!("\n=== Reconstructed Live Character (Read-Only Client.txt) ===");
     println!("Matched log events:    {matched}");
     println!("Character:             {:?}", snap.character.character_name);
-    println!("Class / Ascendancy:    {:?}", snap.character.class_or_ascendancy);
+    println!(
+        "Class / Ascendancy:    {:?}",
+        snap.character.class_or_ascendancy
+    );
     println!("Level:                 {:?}", snap.character.level);
     println!("Estimated Act:         {:?}", snap.character.estimated_act);
-    println!("Current Scene:         {:?}", snap.character.current_scene_name);
-    println!("Current Area Code:     {:?}", snap.character.current_area_code);
-    println!("Quest Passive Rewards: +{}", snap.character.quest_passive_rewards);
-    println!("Respec Unallocations:  {}", snap.character.respec_unallocations);
+    println!(
+        "Current Scene:         {:?}",
+        snap.character.current_scene_name
+    );
+    println!(
+        "Current Area Code:     {:?}",
+        snap.character.current_area_code
+    );
+    println!(
+        "Quest Passive Rewards: +{}",
+        snap.character.quest_passive_rewards
+    );
+    println!(
+        "Respec Unallocations:  {}",
+        snap.character.respec_unallocations
+    );
     println!("Deaths:                {}", snap.character.deaths);
     println!("Total Passives Active: {}", snap.allocated_passives.len());
 

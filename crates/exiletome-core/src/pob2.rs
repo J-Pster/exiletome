@@ -404,7 +404,11 @@ pub fn parse_pob2_xml(xml: &str) -> Result<ParsedPob2Build, Pob2Error> {
                 .map(|(_, slots)| slots)
                 .unwrap_or_default()
         } else {
-            item_sets.into_iter().next().map(|(_, slots)| slots).unwrap_or_default()
+            item_sets
+                .into_iter()
+                .next()
+                .map(|(_, slots)| slots)
+                .unwrap_or_default()
         }
     } else {
         top_level_slots
@@ -420,7 +424,11 @@ pub fn parse_pob2_xml(xml: &str) -> Result<ParsedPob2Build, Pob2Error> {
                 .map(|(_, skills)| skills)
                 .unwrap_or_default()
         } else {
-            skill_sets.into_iter().next().map(|(_, skills)| skills).unwrap_or_default()
+            skill_sets
+                .into_iter()
+                .next()
+                .map(|(_, skills)| skills)
+                .unwrap_or_default()
         }
     } else {
         top_level_skills
@@ -502,10 +510,7 @@ pub fn apply_pob2_xml(
     Ok(apply_parsed_pob2(parsed, snapshot))
 }
 
-fn extract_slot_mapping(
-    e: &quick_xml::events::BytesStart<'_>,
-    out: &mut Vec<(String, String)>,
-) {
+fn extract_slot_mapping(e: &quick_xml::events::BytesStart<'_>, out: &mut Vec<(String, String)>) {
     let mut name = String::new();
     let mut item_id = String::new();
     for attr in e.attributes().flatten() {

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" fill="none">
+  <title>ExileTome</title>
+  <g id="exiletome-mark">
+    <g id="exiletome-facets">
+      <polygon id="page-wing-outer-left" points="176,250 308,304 278,330 192,298 168,526 218,666 182,682 136,534 156,286" fill="#D6A954" fill-opacity="0.58"/>
+      <polygon id="page-wing-outer-right" points="844,286 864,534 818,682 782,666 832,526 808,298 722,330 692,304 824,250" fill="#D6A954" fill-opacity="0.58"/>
+      <polygon id="page-folio-shadow-left" points="284,632 462,702 462,754 256,672" fill="#D6A954" fill-opacity="0.58"/>
+      <polygon id="page-folio-shadow-right" points="744,672 538,754 538,702 716,632" fill="#D6A954" fill-opacity="0.58"/>
+      <polygon id="spine-keystone" points="500,766 460,796 500,816 540,796" fill="#D6A954" fill-opacity="0.58"/>
+      <polygon id="page-wing-mid-left" points="222,314 434,396 448,434 252,362 226,520 268,646 232,660 190,524" fill="#D6A954"/>
+      <polygon id="page-wing-mid-right" points="810,524 768,660 732,646 774,520 748,362 552,434 566,396 778,314" fill="#D6A954"/>
+      <polygon id="page-folio-front-left" points="272,394 454,464 462,678 306,616 258,514" fill="#D6A954"/>
+      <polygon id="page-folio-front-right" points="742,514 694,616 538,678 546,464 728,394" fill="#D6A954"/>
+      <polygon id="codex-brass-dart-left" points="186,224 276,262 244,276 176,246" fill="#D6A954"/>
+      <polygon id="codex-brass-dart-right" points="824,246 756,276 724,262 814,224" fill="#D6A954"/>
+      <polygon id="compass-wing-flare-left" points="424,304 292,336 424,368 406,336" fill="#D6A954"/>
+      <polygon id="compass-wing-flare-right" points="594,336 576,368 708,336 576,304" fill="#D6A954"/>
+      <polygon id="compass-spire-top" points="500,108 452,262 500,232 548,262" fill="#D6A954"/>
+      <polygon id="compass-spire-bottom" points="500,438 456,412 478,668 500,752 522,668 544,412" fill="#D6A954"/>
+      <polygon id="spine-chevron-outer" points="500,818 232,700 192,720 334,804 500,886 666,804 808,720 768,700" fill="#D6A954"/>
+      <polygon id="oracle-emerald-gem" points="500,268 442,336 500,404 558,336" fill="#5DB075"/>
+    </g>
+  </g>
+</svg>

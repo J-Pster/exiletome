@@ -45,8 +45,7 @@ fn parse_rarity(val: &str) -> ItemRarity {
 /// Returns true if a parsed clipboard item belongs to an equippable loadout slot
 /// (excluding Currency, Gems, Waystones, and unmapped items).
 pub fn is_equippable_item(item: &EquippedItem) -> bool {
-    !matches!(item.rarity, ItemRarity::Currency | ItemRarity::Gem)
-        && item.slot != GearSlot::Unknown
+    !matches!(item.rarity, ItemRarity::Currency | ItemRarity::Gem) && item.slot != GearSlot::Unknown
 }
 
 /// Infers the most likely equipment slot from a PoE 2 item class (EN or PT-BR).
@@ -292,7 +291,11 @@ pub fn parse_poe2_clipboard_item(
                 || l.ends_with("(encantamento)")
             {
                 runes_and_enchants.push((*l).to_string());
-            } else if *l != "Corrupted" && *l != "Corrompido" && *l != "Unidentified" && *l != "Não Identificado" {
+            } else if *l != "Corrupted"
+                && *l != "Corrompido"
+                && *l != "Unidentified"
+                && *l != "Não Identificado"
+            {
                 explicits.push((*l).to_string());
             }
         }

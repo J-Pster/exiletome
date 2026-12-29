@@ -136,8 +136,8 @@ pub(crate) fn read_client_log_incremental_with_cap(
 
     let file_len = meta.len();
     let fid = file_identity(&meta);
-    let same_file = cursor.path.as_deref() == Some(path)
-        && (fid.is_none() || cursor.file_id == fid);
+    let same_file =
+        cursor.path.as_deref() == Some(path) && (fid.is_none() || cursor.file_id == fid);
 
     let (is_full_scan, start_offset, skip_partial_first_line) =
         if same_file && file_len >= cursor.offset {
@@ -279,7 +279,11 @@ fn parse_client_log_line(line: &str, out: &mut ParsedClientLog) {
                     id: id.clone(),
                     name: name.clone(),
                     is_ascendancy: is_asc,
-                    allocated_at: if ts.is_empty() { None } else { Some(ts.clone()) },
+                    allocated_at: if ts.is_empty() {
+                        None
+                    } else {
+                        Some(ts.clone())
+                    },
                 }),
             ));
             out.events.push(RecentEvent {

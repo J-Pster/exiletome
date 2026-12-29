@@ -1,0 +1,49 @@
+name: Feature Request
+description: Propose a new GGG ToS-compliant feature or improvement for ExileTome
+title: "[Feature]: "
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea that makes ExileTome cleaner, faster, or more useful? Please note that all proposals must remain **100% compliant with GGG's Terms of Service** (no memory reading, binary hooking, packet sniffing, or input automation).
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What PoE 2 workflow pain point does this solve?
+      placeholder: While progressing through Acts / Endgame, I currently have to...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the feature, UX, or API behavior you have in mind.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Live Telemetry & Parsers (exiletome-core)
+        - Desktop UI & Build Views (apps/desktop)
+        - Embedded Local API & LAN Sync
+        - Mobile Companion (apps/mobile)
+        - Build Guides & Uncut Gem Advisor
+        - Packaging / Cross-Platform Support
+        - Other
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: tos_check
+    attributes:
+      label: GGG Anti-Ban Policy Check
+      options:
+        - label: This feature relies strictly on official or sanctioned read-only / user-initiated channels (no memory reading, patching, packet sniffing, or input automation).
+          required: true

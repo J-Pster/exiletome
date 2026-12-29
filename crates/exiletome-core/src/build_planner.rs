@@ -162,7 +162,9 @@ pub fn build_file_from_snapshot(
 }
 
 /// Lists all `.build` files currently inside the PoE 2 `BuildPlanner/` folder.
-pub fn list_build_planner_files(dir: &Path) -> Result<Vec<BuildPlannerFileEntry>, BuildPlannerError> {
+pub fn list_build_planner_files(
+    dir: &Path,
+) -> Result<Vec<BuildPlannerFileEntry>, BuildPlannerError> {
     if !dir.exists() {
         return Ok(Vec::new());
     }

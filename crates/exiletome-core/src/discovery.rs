@@ -31,8 +31,7 @@ pub fn discover_poe2_paths() -> DiscoveredPaths {
 
     for root in &steam_roots {
         if client_log_path.is_none() {
-            let candidate = root
-                .join("steamapps/common/Path of Exile 2/logs/Client.txt");
+            let candidate = root.join("steamapps/common/Path of Exile 2/logs/Client.txt");
             if candidate.exists() {
                 client_log_path = Some(candidate);
             }
@@ -42,7 +41,9 @@ pub fn discover_poe2_paths() -> DiscoveredPaths {
             let proton_bp = root
                 .join("steamapps/compatdata")
                 .join(POE2_STEAM_APP_ID)
-                .join("pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/BuildPlanner");
+                .join(
+                    "pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/BuildPlanner",
+                );
             if proton_bp.exists() {
                 build_planner_dir = Some(proton_bp);
             } else {
@@ -80,7 +81,9 @@ pub fn discover_poe2_paths() -> DiscoveredPaths {
         let home = base.home_dir();
         if client_log_path.is_none() {
             // Windows standalone default
-            let win_standalone = PathBuf::from("C:/Program Files (x86)/Grinding Gear Games/Path of Exile 2/logs/Client.txt");
+            let win_standalone = PathBuf::from(
+                "C:/Program Files (x86)/Grinding Gear Games/Path of Exile 2/logs/Client.txt",
+            );
             if win_standalone.exists() {
                 client_log_path = Some(win_standalone);
             }

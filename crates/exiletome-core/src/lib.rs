@@ -57,19 +57,30 @@ mod tests {
         apply_client_log_content(sample, &mut snap);
 
         assert_eq!(snap.character.character_name.as_deref(), Some("JoaoPster"));
-        assert_eq!(snap.character.class_or_ascendancy.as_deref(), Some("Oráculo"));
+        assert_eq!(
+            snap.character.class_or_ascendancy.as_deref(),
+            Some("Oráculo")
+        );
         assert_eq!(snap.character.level, Some(28));
         assert_eq!(snap.character.estimated_act, Some(2));
-        assert_eq!(snap.character.current_scene_name.as_deref(), Some("A Caravana Ardura"));
+        assert_eq!(
+            snap.character.current_scene_name.as_deref(),
+            Some("A Caravana Ardura")
+        );
         assert_eq!(snap.character.quest_passive_rewards, 2);
         assert_eq!(snap.character.respec_unallocations, 2);
 
         // Unallocated nodes must be removed
         assert!(!snap.allocated_passives.contains_key("spells2"));
-        assert!(!snap.allocated_passives.contains_key("AscendancyDruid1Notable2"));
+        assert!(!snap
+            .allocated_passives
+            .contains_key("AscendancyDruid1Notable2"));
         // Active nodes remain
         assert!(snap.allocated_passives["AscendancyDruid1Notable7"].is_ascendancy);
-        assert_eq!(snap.allocated_passives["physical67"].name, "Voltar à Natureza");
+        assert_eq!(
+            snap.allocated_passives["physical67"].name,
+            "Voltar à Natureza"
+        );
     }
 
     #[test]
@@ -429,7 +440,10 @@ Straw Hat
         );
         assert_eq!(snap.equipped_items["Offhand1"].name, "Iron Bulwark");
         assert_eq!(snap.equipped_items["Weapon2"].name, "Gnarled Staff");
-        assert_eq!(snap.equipped_items["Weapon2"].explicits, vec!["+10 to Spirit"]);
+        assert_eq!(
+            snap.equipped_items["Weapon2"].explicits,
+            vec!["+10 to Spirit"]
+        );
         assert_eq!(snap.equipped_items["Offhand2"].name, "Swap Shield");
 
         // GGG API Flask (Life/Mana) + PassiveJewels + Unknown skip
@@ -563,12 +577,18 @@ Straw Hat
         assert_eq!(snap.oauth_passive_hashes, vec![12345, 67890]);
 
         // Empty/non-matching log must NOT wipe passives
-        apply_client_log_content("2026/12/29 12:01:00 106 1a2b [INFO Client 312] unrelated line\n", &mut snap);
+        apply_client_log_content(
+            "2026/12/29 12:01:00 106 1a2b [INFO Client 312] unrelated line\n",
+            &mut snap,
+        );
         assert_eq!(snap.allocated_passives.len(), 1);
         assert_eq!(snap.oauth_passive_hashes, vec![12345, 67890]);
 
         // Incremental tail appends only new line
-        let mut f = std::fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .unwrap();
         writeln!(
             f,
             "2026/12/29 12:02:00 107 1a2b [INFO Client 312] Successfully allocated passive skill id: spells5, name: Foco Arcano"
@@ -624,7 +644,10 @@ Straw Hat
             .await
             .unwrap();
         assert_eq!(evil_get.status(), StatusCode::FORBIDDEN);
-        assert!(evil_get.headers().get("access-control-allow-origin").is_none());
+        assert!(evil_get
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none());
 
         // 2. Cross-site Sec-Fetch-Site without Origin blocked
         let sfs_get = app
@@ -770,8 +793,13 @@ Straw Hat
         assert!(state.pending_pkce.read().await.is_some());
 
         // Expired session rejected with 400 and evicted
-        state.pending_pkce.write().await.as_mut().unwrap().created_at =
-            Utc::now() - Duration::seconds(900);
+        state
+            .pending_pkce
+            .write()
+            .await
+            .as_mut()
+            .unwrap()
+            .created_at = Utc::now() - Duration::seconds(900);
         let expired_cb = app
             .clone()
             .oneshot(
@@ -803,7 +831,9 @@ Straw Hat
             .unwrap();
         assert_eq!(cfg_resp.status(), StatusCode::OK);
         let ev = event_rx.try_recv().unwrap();
-        assert!(matches!(ev, CoreEvent::StatusUpdated(st) if st.oauth.client_id.as_deref() == Some("my_client")));
+        assert!(
+            matches!(ev, CoreEvent::StatusUpdated(st) if st.oauth.client_id.as_deref() == Some("my_client"))
+        );
     }
 
     #[tokio::test]
@@ -1006,7 +1036,8 @@ Straw Hat
 
         let dir = tempdir().unwrap();
         let log_path = dir.path().join("Client.txt");
-        let line1 = "2026/12/29 15:00:00 100 1a2b [INFO Client 312] : JoaoPster (Druid) is now level 10\n";
+        let line1 =
+            "2026/12/29 15:00:00 100 1a2b [INFO Client 312] : JoaoPster (Druid) is now level 10\n";
         std::fs::write(&log_path, line1).unwrap();
 
         let mut cursor = ClientLogCursor::default();
@@ -1059,7 +1090,8 @@ Straw Hat
         // Read-cap boundary mid-line during a full scan (file_len > max_read_bytes) and incremental read
         // must both hold back the incomplete trailing fragment and keep cursor at line start
         let line2 = "2026/12/29 15:20:00 300 1a2b [INFO Client 312] Successfully allocated passive skill id: p_cap, name: Cap Node\n";
-        let line3_partial = "2026/12/29 15:21:00 301 1a2b [INFO Client 312] : JoaoPster (Druid) is now level 3";
+        let line3_partial =
+            "2026/12/29 15:21:00 301 1a2b [INFO Client 312] : JoaoPster (Druid) is now level 3";
         let cap_path = dir.path().join("CapClient.txt");
         std::fs::write(&cap_path, format!("{line1}{line2}{line3_partial}")).unwrap();
 
@@ -1088,13 +1120,17 @@ Straw Hat
                 .unwrap();
             f.write_all(line2.as_bytes()).unwrap();
         }
-        let p_capped = read_client_log_incremental_with_cap(&cap_inc_path, &mut cap_cursor, 40).unwrap();
+        let p_capped =
+            read_client_log_incremental_with_cap(&cap_inc_path, &mut cap_cursor, 40).unwrap();
         assert_eq!(p_capped.matched_lines, 0);
         assert_eq!(cap_cursor.offset, line1.len() as u64);
 
-        let p_full_cap =
-            read_client_log_incremental_with_cap(&cap_inc_path, &mut cap_cursor, (line2.len() * 2) as u64)
-                .unwrap();
+        let p_full_cap = read_client_log_incremental_with_cap(
+            &cap_inc_path,
+            &mut cap_cursor,
+            (line2.len() * 2) as u64,
+        )
+        .unwrap();
         assert_eq!(p_full_cap.matched_lines, 1);
         assert_eq!(p_full_cap.passive_ops.len(), 1);
         assert_eq!(p_full_cap.passive_ops[0].0, "p_cap");
@@ -1190,7 +1226,10 @@ Item Level: 35
         assert_eq!(pkce.client_id, "custom_poe2_client");
 
         let ua = format_ggg_user_agent("custom_poe2_client", "ops@example.com").unwrap();
-        assert_eq!(ua, "OAuth custom_poe2_client/0.2.0 (contact: ops@example.com)");
+        assert_eq!(
+            ua,
+            "OAuth custom_poe2_client/0.2.0 (contact: ops@example.com)"
+        );
 
         assert!(matches!(
             format_ggg_user_agent("   ", "ops@example.com"),
@@ -1240,7 +1279,10 @@ Item Level: 35
         assert_eq!(listed[0].skills_count, 0);
 
         assert_eq!(listed[1].filename, "community.build");
-        assert_eq!(listed[1].build_name.as_deref(), Some("Community Stormweaver"));
+        assert_eq!(
+            listed[1].build_name.as_deref(),
+            Some("Community Stormweaver")
+        );
         assert_eq!(listed[1].passives_count, 3);
         assert_eq!(listed[1].skills_count, 2);
 

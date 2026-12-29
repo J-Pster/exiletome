@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" fill="none">
+  <title>ExileTome: LOCAL-FIRST PATH OF EXILE 2 COMPANION</title>
+  <rect width="1200" height="630" fill="#0F1115"/>
+  <g stroke="#262B36" stroke-opacity="0.45" stroke-width="1">
+    <line x1="60" y1="0" x2="60" y2="630"/>
+    <line x1="120" y1="0" x2="120" y2="630"/>
+    <line x1="180" y1="0" x2="180" y2="630"/>
+    <line x1="240" y1="0" x2="240" y2="630"/>
+    <line x1="300" y1="0" x2="300" y2="630"/>
+    <line x1="360" y1="0" x2="360" y2="630"/>
+    <line x1="420" y1="0" x2="420" y2="630"/>
+    <line x1="480" y1="0" x2="480" y2="630"/>
+    <line x1="540" y1="0" x2="540" y2="630"/>
+    <line x1="600" y1="0" x2="600" y2="630"/>
+    <line x1="660" y1="0" x2="660" y2="630"/>
+    <line x1="720" y1="0" x2="720" y2="630"/>
+    <line x1="780" y1="0" x2="780" y2="630"/>
+    <line x1="840" y1="0" x2="840" y2="630"/>
+    <line x1="900" y1="0" x2="900" y2="630"/>
+    <line x1="960" y1="0" x2="960" y2="630"/>
+    <line x1="1020" y1="0" x2="1020" y2="630"/>
+    <line x1="1080" y1="0" x2="1080" y2="630"/>
+    <line x1="1140" y1="0" x2="1140" y2="630"/>
+    <line x1="0" y1="60" x2="1200" y2="60"/>
+    <line x1="0" y1="120" x2="1200" y2="120"/>
+    <line x1="0" y1="180" x2="1200" y2="180"/>
+    <line x1="0" y1="240" x2="1200" y2="240"/>
+    <line x1="0" y1="300" x2="1200" y2="300"/>
+    <line x1="0" y1="360" x2="1200" y2="360"/>
+    <line x1="0" y1="420" x2="1200" y2="420"/>
+    <line x1="0" y1="480" x2="1200" y2="480"/>
+    <line x1="0" y1="540" x2="1200" y2="540"/>
+    <line x1="0" y1="600" x2="1200" y2="600"/>
+  </g>
+  <rect x="0" y="0" width="1200" height="6" fill="#D6A954"/>
+  <rect x="397" y="321" width="120" height="6" rx="3" fill="#D6A954"/>
+  <g transform="translate(45.85, 126.35) scale(0.34)">
+    <g id="exiletome-mark">
+      <g id="exiletome-facets">
+        <polygon id="page-wing-outer-left" points="176,250 308,304 278,330 192,298 168,526 218,666 182,682 136,534 156,286" fill="#A2AAB6"/>
+        <polygon id="page-wing-outer-right" points="844,286 864,534 818,682 782,666 832,526 808,298 722,330 692,304 824,250" fill="#A2AAB6"/>
+        <polygon id="page-folio-shadow-left" points="284,632 462,702 462,754 256,672" fill="#A2AAB6"/>
+        <polygon id="page-folio-shadow-right" points="744,672 538,754 538,702 716,632" fill="#A2AAB6"/>
+        <polygon id="spine-keystone" points="500,766 460,796 500,816 540,796" fill="#A2AAB6"/>
+        <polygon id="page-wing-mid-left" points="222,314 434,396 448,434 252,362 226,520 268,646 232,660 190,524" fill="#FFFFFF"/>
+        <polygon id="page-wing-mid-right" points="810,524 768,660 732,646 774,520 748,362 552,434 566,396 778,314" fill="#FFFFFF"/>
+        <polygon id="page-folio-front-left" points="272,394 454,464 462,678 306,616 258,514" fill="#FFFFFF"/>
+        <polygon id="page-folio-front-right" points="742,514 694,616 538,678 546,464 728,394" fill="#FFFFFF"/>
+        <polygon id="codex-brass-dart-left" points="186,224 276,262 244,276 176,246" fill="#D6A954"/>
+        <polygon id="codex-brass-dart-right" points="824,246 756,276 724,262 814,224" fill="#D6A954"/>
+        <polygon id="compass-wing-flare-left" points="424,304 292,336 424,368 406,336" fill="#D6A954"/>
+        <polygon id="compass-wing-flare-right" points="594,336 576,368 708,336 576,304" fill="#D6A954"/>
+        <polygon id="compass-spire-top" points="500,108 452,262 500,232 548,262" fill="#D6A954"/>
+        <polygon id="compass-spire-bottom" points="500,438 456,412 478,668 500,752 522,668 544,412" fill="#D6A954"/>
+        <polygon id="spine-chevron-outer" points="500,818 232,700 192,720 334,804 500,886 666,804 808,720 768,700" fill="#D6A954"/>
+        <polygon id="oracle-emerald-gem" points="500,268 442,336 500,404 558,336" fill="#5DB075"/>
+      </g>
+    </g>
+  </g>
+  <g id="exiletome-wordmark" transform="translate(397, 208) scale(0.77)">
+    <g transform="translate(0, 0)" fill="#FFFFFF">
+      <path d="M 0,0 H 90 V 20 H 22 V 45 H 80 V 65 H 22 V 90 H 90 V 110 H 0 Z"/>
+    </g>
+    <g transform="translate(102, 0)" fill="#FFFFFF">
+      <path d="M 0,0 H 26 L 108,110 H 82 Z"/>
+      <path d="M 82,0 H 108 L 26,110 H 0 Z"/>
+    </g>
+    <g transform="translate(224, 0)" fill="#FFFFFF">
+      <path d="M 0,0 H 22 V 110 H 0 Z"/>
+    </g>
+    <g transform="translate(262, 0)" fill="#FFFFFF">
+      <path d="M 0,0 H 22 V 90 H 84 V 110 H 0 Z"/>
+    </g>
+    <g transform="translate(358, 0)" fill="#FFFFFF">
+      <path d="M 0,0 H 90 V 20 H 22 V 45 H 80 V 65 H 22 V 90 H 90 V 110 H 0 Z"/>
+    </g>
+    <g transform="translate(460, 0)" fill="#D6A954">
+      <path d="M 0,0 H 102 V 20 H 62 V 110 H 40 V 20 H 0 Z"/>
+    </g>
+    <g transform="translate(572, 0)" fill="#D6A954">
+      <path d="M 55,0 A 55,55 0 1 0 55,110 A 55,55 0 1 0 55,0 Z M 55,20 A 35,35 0 1 0 55,90 A 35,35 0 1 0 55,20 Z" fill-rule="evenodd"/>
+    </g>
+    <g transform="translate(696, 0)" fill="#D6A954">
+      <path d="M 0,0 H 22 L 63,56 L 104,0 H 126 V 110 H 104 V 34 L 63,88 L 22,34 V 110 H 0 Z"/>
+    </g>
+    <g transform="translate(838, 0)" fill="#D6A954">
+      <path d="M 0,0 H 90 V 20 H 22 V 45 H 80 V 65 H 22 V 90 H 90 V 110 H 0 Z"/>
+    </g>
+  </g>
+  <text x="397" y="373" fill="#A2AAB6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="21" letter-spacing="1.2">LOCAL-FIRST PATH OF EXILE 2 COMPANION</text>
+  <text x="397" y="413" fill="#8B95A5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" letter-spacing="0.8">Rust + Tauri v2  |  100% GGG ToS-Compliant</text>
+</svg>

@@ -1,9 +1,7 @@
 use crate::build_planner::{
     build_file_from_snapshot, export_build_planner_file, list_build_planner_files,
 };
-use crate::client_log::{
-    apply_parsed_client_log, read_client_log_incremental, ClientLogCursor,
-};
+use crate::client_log::{apply_parsed_client_log, read_client_log_incremental, ClientLogCursor};
 use crate::clipboard::{is_equippable_item, parse_poe2_clipboard_item};
 use crate::models::{
     DataSource, DiscoveredPaths, GearSlot, LiveCharacterSnapshot, OAuthConfigState, RuntimeStatus,
@@ -361,11 +359,8 @@ async fn origin_guard_middleware(
             match sfs_val.to_str() {
                 Ok("same-origin" | "none") => {}
                 _ => {
-                    return json_err(
-                        StatusCode::FORBIDDEN,
-                        "Cross-site browser request blocked",
-                    )
-                    .into_response();
+                    return json_err(StatusCode::FORBIDDEN, "Cross-site browser request blocked")
+                        .into_response();
                 }
             }
         }
@@ -438,11 +433,7 @@ pub fn build_router(state: Arc<CoreState>) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list(allowed_origins))
         .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
-        .allow_headers([
-            header::CONTENT_TYPE,
-            header::ACCEPT,
-            header::AUTHORIZATION,
-        ]);
+        .allow_headers([header::CONTENT_TYPE, header::ACCEPT, header::AUTHORIZATION]);
 
     Router::new()
         .route("/health", get(health_handler))
@@ -453,10 +444,16 @@ pub fn build_router(state: Arc<CoreState>) -> Router {
         .route("/api/loadout/item/{slot}", delete(delete_item_handler))
         .route("/api/import/pob2", post(import_pob2_handler))
         .route("/api/build-planner", get(list_build_planner_handler))
-        .route("/api/build-planner/export", post(export_build_planner_handler))
+        .route(
+            "/api/build-planner/export",
+            post(export_build_planner_handler),
+        )
         .route("/api/oauth/template", get(oauth_template_handler))
         .route("/api/oauth/config", post(set_oauth_config_handler))
-        .route("/api/oauth/authorize-url", post(oauth_authorize_url_handler))
+        .route(
+            "/api/oauth/authorize-url",
+            post(oauth_authorize_url_handler),
+        )
         .route("/api/oauth/callback", get(oauth_callback_handler))
         .route("/api/oauth/characters", get(oauth_characters_handler))
         .route("/api/oauth/sync", post(oauth_sync_character_handler))
@@ -527,14 +524,16 @@ async fn sync_client_log_handler(
             "snapshot": result,
         }))
         .into_response(),
-        Err(ClientLogSyncError::NotDiscovered) => {
-            json_err(StatusCode::NOT_FOUND, ClientLogSyncError::NotDiscovered.to_string())
-                .into_response()
-        }
-        Err(ClientLogSyncError::Io(e)) => {
-            json_err(StatusCode::BAD_REQUEST, format!("Failed reading Client.txt: {e}"))
-                .into_response()
-        }
+        Err(ClientLogSyncError::NotDiscovered) => json_err(
+            StatusCode::NOT_FOUND,
+            ClientLogSyncError::NotDiscovered.to_string(),
+        )
+        .into_response(),
+        Err(ClientLogSyncError::Io(e)) => json_err(
+            StatusCode::BAD_REQUEST,
+            format!("Failed reading Client.txt: {e}"),
+        )
+        .into_response(),
         Err(ClientLogSyncError::TaskJoin(e)) => {
             json_err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response()
         }
@@ -762,7 +761,11 @@ async fn set_oauth_config_handler(
 ) -> impl IntoResponse {
     if let Some(cid) = req.client_id {
         let trimmed = cid.trim().to_string();
-        *state.oauth_client_id.write().await = if trimmed.is_empty() { None } else { Some(trimmed) };
+        *state.oauth_client_id.write().await = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
     }
     if let Some(email) = req.contact_email {
         let trimmed = email.trim().to_string();
@@ -775,7 +778,12 @@ async fn set_oauth_config_handler(
 }
 
 async fn oauth_authorize_url_handler(State(state): State<Arc<CoreState>>) -> impl IntoResponse {
-    let client_id = state.oauth_client_id.read().await.clone().unwrap_or_default();
+    let client_id = state
+        .oauth_client_id
+        .read()
+        .await
+        .clone()
+        .unwrap_or_default();
     let redirect_uri = format!("{}/api/oauth/callback", state.api_url);
     let scopes = vec!["account:characters".to_string()];
 
@@ -906,8 +914,18 @@ async fn oauth_callback_handler(
 }
 
 async fn oauth_characters_handler(State(state): State<Arc<CoreState>>) -> impl IntoResponse {
-    let client_id = state.oauth_client_id.read().await.clone().unwrap_or_default();
-    let token = state.oauth_access_token.read().await.clone().unwrap_or_default();
+    let client_id = state
+        .oauth_client_id
+        .read()
+        .await
+        .clone()
+        .unwrap_or_default();
+    let token = state
+        .oauth_access_token
+        .read()
+        .await
+        .clone()
+        .unwrap_or_default();
     let email = state.oauth_contact_email.read().await.clone();
     match fetch_poe2_characters(&client_id, &token, &email).await {
         Ok(chars) => Json(serde_json::json!({ "characters": chars })).into_response(),
@@ -924,16 +942,26 @@ async fn oauth_sync_character_handler(
     State(state): State<Arc<CoreState>>,
     Json(req): Json<OAuthSyncRequest>,
 ) -> impl IntoResponse {
-    let client_id = state.oauth_client_id.read().await.clone().unwrap_or_default();
-    let token = state.oauth_access_token.read().await.clone().unwrap_or_default();
+    let client_id = state
+        .oauth_client_id
+        .read()
+        .await
+        .clone()
+        .unwrap_or_default();
+    let token = state
+        .oauth_access_token
+        .read()
+        .await
+        .clone()
+        .unwrap_or_default();
     let email = state.oauth_contact_email.read().await.clone();
 
     // Perform external GGG API HTTP request with NO snapshot lock held
     let detail =
         match fetch_poe2_character_detail(&client_id, &token, &req.character_name, &email).await {
-        Ok(detail) => detail,
-        Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-    };
+            Ok(detail) => detail,
+            Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        };
 
     let items_synced = {
         let mut snap = state.snapshot.write().await;

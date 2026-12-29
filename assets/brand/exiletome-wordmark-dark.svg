@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 976 158" width="976" height="158" fill="none">
+  <title>ExileTome</title>
+  <g id="exiletome-wordmark" transform="translate(24, 24)">
+    <g transform="translate(0, 0)" fill="#FFFFFF">
+      <path d="M 0,0 H 90 V 20 H 22 V 45 H 80 V 65 H 22 V 90 H 90 V 110 H 0 Z"/>
+    </g>
+    <g transform="translate(102, 0)" fill="#FFFFFF">
+      <path d="M 0,0 H 26 L 108,110 H 82 Z"/>
+      <path d="M 82,0 H 108 L 26,110 H 0 Z"/>
+    </g>
+    <g transform="translate(224, 0)" fill="#FFFFFF">
+      <path d="M 0,0 H 22 V 110 H 0 Z"/>
+    </g>
+    <g transform="translate(262, 0)" fill="#FFFFFF">
+      <path d="M 0,0 H 22 V 90 H 84 V 110 H 0 Z"/>
+    </g>
+    <g transform="translate(358, 0)" fill="#FFFFFF">
+      <path d="M 0,0 H 90 V 20 H 22 V 45 H 80 V 65 H 22 V 90 H 90 V 110 H 0 Z"/>
+    </g>
+    <g transform="translate(460, 0)" fill="#D6A954">
+      <path d="M 0,0 H 102 V 20 H 62 V 110 H 40 V 20 H 0 Z"/>
+    </g>
+    <g transform="translate(572, 0)" fill="#D6A954">
+      <path d="M 55,0 A 55,55 0 1 0 55,110 A 55,55 0 1 0 55,0 Z M 55,20 A 35,35 0 1 0 55,90 A 35,35 0 1 0 55,20 Z" fill-rule="evenodd"/>
+    </g>
+    <g transform="translate(696, 0)" fill="#D6A954">
+      <path d="M 0,0 H 22 L 63,56 L 104,0 H 126 V 110 H 104 V 34 L 63,88 L 22,34 V 110 H 0 Z"/>
+    </g>
+    <g transform="translate(838, 0)" fill="#D6A954">
+      <path d="M 0,0 H 90 V 20 H 22 V 45 H 80 V 65 H 22 V 90 H 90 V 110 H 0 Z"/>
+    </g>
+  </g>
+</svg>
