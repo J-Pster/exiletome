@@ -1,0 +1,26 @@
+[package]
+name = "exiletome-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ExileTome cross-platform Path of Exile 2 desktop companion with embedded Rust Local API"
+
+[lib]
+name = "exiletome_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+arboard = "3"
+chrono = { version = "0.4", features = ["serde"] }
+exiletome-core = { path = "../../../crates/exiletome-core" }
+notify = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"

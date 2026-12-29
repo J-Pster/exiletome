@@ -1,83 +1,35 @@
-This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
+# ExileTome — Agent & Contributor Rules
 
-## Expo has changed — do not trust your training data
+## STRICT ANTI-BAN & GGG TERMS OF SERVICE POLICY (NON-NEGOTIABLE)
 
-Expo ships breaking changes every SDK release. APIs you remember are likely renamed, moved, or removed. Before writing any code that touches an Expo SDK, Expo Services, or React Native API:
+**NEVER implement, suggest, or accept any code that violates Grinding Gear Games (GGG) Terms of Service or puts a player's Path of Exile / Path of Exile 2 account at risk of a ban.**
 
-1. Run `npx @expo/agent-cli docs:search <query>`.
-2. If the CLI can't find docs for this SDK, use the major version of `expo` in `package.json` to fetch `https://docs.expo.dev/versions/v<major>.0.0/`.
-3. For anything else, fetch https://docs.expo.dev/llms.txt — an index of all Expo docs with corrections to common LLM misconceptions. Follow its links to the specific page you need; never answer from memory.
+### Explicitly FORBIDDEN (Hard Stop — Reject Immediately)
+1. **NO process memory reading or writing:** Never read `/proc/<pid>/mem`, `ReadProcessMemory`, `ptrace`, DMA, or any RAM inspection of `PathOfExile*.exe`.
+2. **NO client file modification or patching:** Never modify `.ggpk`, `Bundles2/`, game `.exe`/`.dll` binaries, shaders, or render pipelines.
+3. **NO DLL injection, hooking, or overlay injection** into the game process.
+4. **NO packet sniffing or network interception** of game client traffic.
+5. **NO gameplay automation or multi-action macros:** Never send synthetic keyboard/mouse inputs to automate flasks, skills, clicking, or multiple server actions from a single keypress.
+6. **NO cookie hijacking or undocumented scraping:** Never ask for or scrape using raw `POESESSID` browser cookies, and never scrape private/internal third-party endpoints (e.g., `poe.ninja` internal build endpoints).
 
-## Navigation & Routing
+### Explicitly PERMITTED (Official & Sanctioned Data Channels ONLY)
+1. **Read-only `Client.txt` log watching** (`Path of Exile 2/logs/Client.txt`) — character level-ups, zone transitions, passive skill allocation/unallocation events, quest rewards.
+2. **Official `Ctrl+C` / `Ctrl+Alt+C` item clipboard parsing** — passive read of structured item text copied by the user themselves (same sanctioned mechanism as Awakened PoE Trade / Exile Exchange 2).
+3. **Path of Building 2 (PoB2) XML & `pobb.in` share code import** — parsing user-supplied XML files or official `pobb.in` raw exports.
+4. **Official GGG OAuth 2.1 Developer API** (`https://api.pathofexile.com/character/poe2`) with PKCE and explicit user consent (`account:characters` scope) using a properly registered application client ID.
+5. **Official In-Game Build Planner `.build` JSON files** in `Documents/My Games/Path of Exile 2/BuildPlanner/` — GGG's native build planner format.
+6. **Local user-owned storage & LAN sync** (`~/.exiletome/live-character.json` and local embedded HTTP API on `127.0.0.1:48721`, with opt-in LAN bind for companion mobile sync).
 
-- Use **Expo Router** for all navigation. Routes live in `src/app/` — every file there is a screen, `_layout.tsx` files define navigators. Keep non-route code (components, hooks, utils) outside `src/app/`.
-- Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`.
-- Docs: https://docs.expo.dev/router/introduction.md
+---
 
-## Expo Services
+## Monorepo Architecture
 
-- Use Expo Build (`eas build`, formerly EAS Build) to build and sign the app in the cloud without local Xcode or Android Studio.
-- Use Expo Submit (`eas submit`, formerly EAS Submit) to submit builds to the app stores.
-- Use Expo Update (`eas update`, formerly EAS Update) to ship over-the-air updates.
+- `crates/exiletome-core` — Pure Rust core library: `Client.txt` parser, `Ctrl+C` clipboard parser, PoB2 XML/`pobb.in` importer, GGG OAuth 2.1 PKCE client, PoE 2 `.build` BuildPlanner exporter, cross-platform PoE 2 path discovery, atomic snapshot store, and embedded Axum HTTP/JSON Local API.
+- `apps/desktop` — Cross-platform Tauri v2 (Rust + Vite/React/TypeScript) Desktop application bundling the embedded Rust Local API and background watchers (Linux `.deb`/`.AppImage`, Windows `.msi`/`.exe`, macOS `.dmg`).
+- `apps/mobile` — Expo + React Native mobile companion app (parked for v1 desktop focus; will sync with the Desktop Local API in a future phase).
 
-Run EAS CLI as `bunx eas-cli <command>` in Bun projects or `npx eas-cli@latest <command>` otherwise. Use that form wherever the docs show `eas <command>`.
-Docs: https://docs.expo.dev/eas/index.md
+## Engineering Standards
 
-## Rules
-
-- If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
-- Expo Go only includes its bundled native modules. After adding a library, run `npx @expo/agent-cli status` to learn whether the app is compatible with Expo Go or needs a development build.
-- Install packages with `npx @expo/agent-cli install <package>`, never with npm, yarn, pnpm, or bun add. It resolves SDK-compatible versions.
-- Before you declare a task done, run `npx @expo/agent-cli typecheck` and `npx @expo/agent-cli lint`.
-- Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies.
-
-<!-- BEGIN EXPO AGENT CLI MANAGED BLOCK -->
-<!-- Generated by `npx @expo/agent-cli agents:setup`. Everything inside the markers is overwritten on the next run. -->
-
-## Commands
-
-For the operations listed below, use `@expo/agent-cli` in place of the equivalent commands elsewhere in this file or in loaded skills. Use `bunx` instead of `npx` when `bun.lock` is present.
-
-- `npx @expo/agent-cli status` — the SDK version, the native directories, whether Expo Go can run the app, and suggested next steps
-- `npx @expo/agent-cli install <pkg>` — install a package at the version this SDK wants, and report what it changes natively. `install --fix` repairs incompatible versions.
-- `npx @expo/agent-cli dev --ios` (or `--android` or `--web`) — get the app onto a device: it prints the plan, then runs it, and builds only when the project needs a build. Add `--plan` to print the steps without running them.
-- If Metro is running when you add a platform-specific file (such as `*.web.ts`) or add, edit, or remove Metro config, run `npx @expo/agent-cli dev:stop` and repeat the original dev or start command before checking the app.
-- `npx @expo/agent-cli smoke --ios` (or `--android`) — the gate before you are done: the dev server bundles, the app is up, and nothing threw. It also saves a screenshot of the app and prints its path; open it to check what the screen shows.
-
-For everything else, run `npx @expo/agent-cli help workflow`: the other commands in order, the exit codes, and the `--json` contract. `npx @expo/agent-cli help <command>` gives the options and examples of one command.
-
-## Expo docs
-
-- `npx @expo/agent-cli docs:search <query>` detects the project’s SDK, downloads missing docs, and returns ranked matches with local file paths and line numbers.
-- `npx @expo/agent-cli docs:sync` downloads or refreshes the docs without a search.
-
-Both commands print the docs root and the selected SDK’s API reference directory. Skip other SDKs under `versions/`. Prefer local files over web requests. For `https://docs.expo.dev/<path>.md`, open `<path>.md` under the docs root.
-
-## Devices
-
-Each worktree gets its own device: `dev` and `smoke` create or reuse a simulator or emulator bound to this worktree, and `navigate` and the `runtime:*` commands use that device. Agents in parallel worktrees do not share one.
-Run `npx @expo/agent-cli dev --ios` (or `--android`) before `navigate`, `runtime:reload` or `runtime:stop`, or they refuse with `NO_BOUND_DEVICE` and name the command. Never boot, shut down or delete a simulator named `agent-cli …` yourself, and never kill an emulator instance started with `-read-only`; it may be bound to another worktree.
-
-## Expo skills
-
-For work on Expo apps or Expo Services, start with the `expo-overview` skill. If unavailable, ask the user whether to run `npx @expo/agent-cli agents:setup` to install Expo skills for their user account. Then read any relevant package skills listed below.
-
-<!-- BEGIN EXPO PACKAGE SKILLS -->
-
-## Package skills
-
-No package skills are available.
-
-Run `npx @expo/agent-cli skills:sync` after changing dependencies to refresh this index. Run `npx @expo/agent-cli skills:list` to see available package skills.
-
-<!-- END EXPO PACKAGE SKILLS -->
-
-Commands end with a `Suggested next:` section — suggested follow-up commands, not required steps. Run one only when it serves your current goal.
-
-## Feedback
-
-If an Expo tool, skill, or doc leaves you guessing, forces a workaround, or gives incorrect guidance, offer to send feedback with `npx @expo/agent-cli feedback`.
-
-Never include secrets or personal data. Show the user the message and get their consent before sending. If they decline, do not ask again this session.
-
-<!-- END EXPO AGENT CLI MANAGED BLOCK -->
+- **Language:** All code, comments, docs, and commit messages strictly in English. User-facing UI defaults to English (`en`) with a live `pt-BR` switcher that displays canonical English game terms underneath localized labels.
+- **Security:** Sanitize all filenames against path traversal (`BuildPlanner`), validate external URLs against strict host allowlists (`pobb.in`, `pathofexile.com`, `api.pathofexile.com`), bind Local API to `127.0.0.1` by default, and use atomic file writes for snapshots.
+- **Verification:** Run `cargo test --workspace`, `npm run typecheck` (in `apps/desktop`), and `npm run build` (in `apps/desktop`) before every commit.

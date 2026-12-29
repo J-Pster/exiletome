@@ -1,32 +1,55 @@
 # ExileTome
 
-Offline-first mobile build and progression companion for **Path of Exile 2**, built with Expo, React Native, TypeScript, and Expo Router.
+Cross-platform **Path of Exile 2** character telemetry, build progression, and companion suite built as a **Rust + Tauri v2 Desktop App** with an **embedded Local API** (`127.0.0.1:48721`) and an accompanying Expo React Native mobile app.
 
-## Features
+> **100% GGG ToS-Compliant (Anti-Ban by Construction):** ExileTome never reads game process memory, never patches/hooks client binaries, never sniffs network packets, and never automates gameplay inputs. See [AGENTS.md](./AGENTS.md) for the permanent repository security contract.
 
-- **Active Build Tracker (`Build`)**: Character level stepper, Act selector (`A1`–`A4` / `Endgame`), Pack Clear vs. Boss Burst rotations, and phase-filtered active skill links with live level tracking and checkable support chips.
-- **Uncut Gem Oracle (`Gems`)**: Select any dropped **Skill Gem (1–20)**, **Support Gem (Tiers I–V)**, or **Spirit Gem (4–20)** to get an instant recommendation (cut new, upgrade core skill, or save in stash) tailored to what you already own. All Support Gem tiers are verified against PoE2DB.
-- **Ascendancy & Passive Tree (`Oracle`)**: Checkable 4-Trial Ascendancy roadmap, PoE 2 attribute rules (`STR`/`DEX`/`INT`), and passive tree priorities by campaign phase.
-- **Gear & Crafting (`Gear`)**: Slot-by-slot stat targets, rune tips, Salvage vs. Disenchant rules, and Currency Orb spend/save guidelines.
-- **Campaign Checklist (`Acts`)**: Permanent campaign rewards across Acts 1–4 and Interlude (Passive Skill Points, 100 Base Spirit, Resistances, Benches) plus Act boss tips.
-- **Bilingual Dual-Label Support (`EN` / `PT-BR`)**: Defaults to English; switching to Portuguese displays the localized game name prominently with the canonical English name underneath.
+## Architecture
 
-## Ships With
+| Workspace | Stack | Role |
+| :--- | :--- | :--- |
+| `crates/exiletome-core` | Rust (`axum`, `reqwest`, `quick-xml`, `flate2`) | Core parsers, cross-platform Steam/Proton/Windows/macOS path discovery, atomic snapshot store (`~/.exiletome/live-character.json`), and embedded HTTP Local API |
+| `apps/desktop` | Tauri v2 + React + Vite + TypeScript | Native Linux/Windows/macOS desktop app bundling the embedded Rust API, real-time `Client.txt` watcher, opt-in `Ctrl+C` clipboard watcher, and Obsidian Tome UI |
+| `apps/mobile` | Expo + React Native + TypeScript | Offline-first mobile build & Uncut Gem companion (parked; ready to pair with the desktop Local API) |
 
-- **Plant Oracle Druid** (`Entangle` · `Thunderstorm` · `Thrashing Vines` · `Vulnerability` · `Cast on Critical`) — structured via `src/data/builds/` so additional PoE 2 builds can be added cleanly.
+## Sanctioned Data Channels
 
-## Development
+1. **Real-Time `Client.txt` Watcher (Read-Only):** Auto-discovers PoE 2 `logs/Client.txt` across Linux Steam/Proton (`2694490`), Windows, and macOS. Reconstructs character name, class/ascendancy, level, current zone/act, quest passive rewards, deaths, and the exact allocated passive & ascendancy tree (including respecs) in both **EN** and **PT-BR**.
+2. **Official `Ctrl+C` Item Clipboard Parser:** Opt-in passive clipboard watcher + manual paste box parsing EN & PT-BR PoE 2 item tooltips with automatic slot detection (`Weapon`, `Offhand`, `Helmet`, `Body Armour`, `Gloves`, `Boots`, `Amulet`, `Ring 1/2`, `Belt`, `Flasks`, `Charm`).
+3. **Path of Building 2 (PoB2) Importer:** Supports allowlisted `https://pobb.in/<id>` links, base64url+zlib share codes (with zip-bomb decompression limits), and raw PoB2 XML.
+4. **Official GGG OAuth 2.1 (PKCE S256):** Built-in authorization flow (`api.pathofexile.com/character/poe2`, scope `account:characters`) plus a ready-to-copy registration email template for `oauth@grindinggear.com`.
+5. **Native PoE 2 In-Game `BuildPlanner/` (`.build`):** Reads and atomically exports official `.build` JSON files directly to `Documents/My Games/Path of Exile 2/BuildPlanner/`.
+
+## Embedded Local API (`http://127.0.0.1:48721`)
+
+- `GET /health` — Service liveness & anti-ban compliance flag
+- `GET /api/status` — Discovered paths, watcher state, and OAuth config
+- `GET /api/snapshot` — Full live character JSON (passives, equipped gear, skill groups, events)
+- `POST /api/sync/client-log` — Trigger immediate `Client.txt` re-parse
+- `POST /api/capture/clipboard` — Parse and store a `Ctrl+C` PoE 2 item tooltip
+- `DELETE /api/loadout/item/{slot}` — Clear an equipped slot
+- `POST /api/import/pob2` — Import PoB2 link, share code, or XML
+- `GET /api/build-planner` / `POST /api/build-planner/export` — List or export native `.build` files
+- `GET /api/oauth/template`, `POST /api/oauth/config`, `POST /api/oauth/authorize-url`, `GET /api/oauth/callback`, `GET /api/oauth/characters`, `POST /api/oauth/sync`
+
+## Development & Build
 
 ```bash
-npm install
-npm run typecheck
-npm test
-npx expo start
-```
+# Run all Rust core + desktop tests
+cargo test --workspace
 
-### Android Release APK
+# Build Desktop frontend (TypeScript + Vite)
+npm --prefix apps/desktop run build
 
-```bash
-cd android && ./gradlew assembleRelease
-adb install -r app/build/outputs/apk/release/app-release.apk
+# Run Desktop app in dev mode (with embedded Rust API)
+npm --prefix apps/desktop run tauri:dev
+
+# Build native release desktop binary & installer bundle (.deb on Linux, .msi on Windows, .dmg on macOS)
+npm --prefix apps/desktop run tauri:build
+
+# Build Debian/Ubuntu .deb package specifically (Linux)
+npm --prefix apps/desktop run tauri:build:deb
+
+# Run Mobile test suite
+npm --prefix apps/mobile test
 ```
