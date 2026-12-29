@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
   ClipboardCopy,
-  KeyRound,
-  RefreshCw,
+  ClipboardPaste,
+  Radio,
   Swords,
   Trash2,
   Upload,
@@ -21,12 +21,7 @@ interface EquipmentPaperdollProps {
   snapshot: LiveCharacterSnapshot;
   status: RuntimeStatus | null;
   busy: boolean;
-  showCtrlCFallback: boolean;
-  onEnableCtrlCFallback: () => void;
-  onHideCtrlCFallback: () => void;
   onToggleCtrlCWatcher: () => void;
-  onOpenOAuth: () => void;
-  onQuickOAuthSync: () => void;
   onOpenPob2: () => void;
   onOpenManualPaste: (slot?: GearSlot) => void;
   onRemoveItem: (slot: GearSlot) => void;
@@ -39,12 +34,7 @@ export function EquipmentPaperdoll({
   snapshot,
   status,
   busy,
-  showCtrlCFallback,
-  onEnableCtrlCFallback,
-  onHideCtrlCFallback,
   onToggleCtrlCWatcher,
-  onOpenOAuth,
-  onQuickOAuthSync,
   onOpenPob2,
   onOpenManualPaste,
   onRemoveItem,
@@ -68,9 +58,7 @@ export function EquipmentPaperdoll({
     [weaponSet],
   );
 
-  const oauthConnected = Boolean(status?.oauth.has_access_token);
   const ctrlCActive = Boolean(status?.clipboard_watcher_enabled);
-  const showFallbackBar = ctrlCActive || (!oauthConnected && showCtrlCFallback);
   const equippedCount = [...mainGridSlots, ...LOWER_SLOTS].filter((s) =>
     Boolean(snapshot.equipped_items[s]),
   ).length;
@@ -101,6 +89,12 @@ export function EquipmentPaperdoll({
   const activeItem: EquippedItem | undefined = activeSlot
     ? snapshot.equipped_items[activeSlot]
     : undefined;
+
+  const activeSlotLabel = activeSlot
+    ? lang === 'en'
+      ? SLOT_LABELS[activeSlot].en
+      : SLOT_LABELS[activeSlot].pt
+    : '';
 
   const renderSlotTile = (slot: GearSlot, tall = false) => {
     const item = snapshot.equipped_items[slot];
@@ -170,29 +164,30 @@ export function EquipmentPaperdoll({
           </div>
         </div>
 
-        {/* Automatic sync first; Ctrl+C surfaced when user opts in or enables it in Settings */}
+        {/* Instant local gear capture: Ctrl+C auto-watcher, PoB2 import, and manual paste */}
         <div className="sync-bar">
           <div className="sync-bar-primary">
-            {oauthConnected ? (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={busy}
-                onClick={onQuickOAuthSync}
+            <button
+              type="button"
+              className={`btn btn-sm btn-stack ${ctrlCActive ? 'btn-ok' : 'btn-primary'}`}
+              aria-pressed={ctrlCActive}
+              onClick={onToggleCtrlCWatcher}
+            >
+              <span
+                className={`btn-stack-layer${ctrlCActive ? ' is-hidden' : ''}`}
+                aria-hidden={ctrlCActive || undefined}
               >
-                <RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" />
-                <span>{t.gear.syncGear}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={onOpenOAuth}
+                <ClipboardCopy size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>{t.gear.captureCtrlC}</span>
+              </span>
+              <span
+                className={`btn-stack-layer${ctrlCActive ? '' : ' is-hidden'}`}
+                aria-hidden={!ctrlCActive || undefined}
               >
-                <KeyRound size={14} strokeWidth={1.75} aria-hidden="true" />
-                <span>{t.gear.connectPoe}</span>
-              </button>
-            )}
+                <Radio size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>{t.gear.listeningCtrlC}</span>
+              </span>
+            </button>
 
             <button type="button" className="btn btn-sm" onClick={onOpenPob2}>
               <Upload size={14} strokeWidth={1.75} aria-hidden="true" />
@@ -200,41 +195,22 @@ export function EquipmentPaperdoll({
             </button>
           </div>
 
-          {(!oauthConnected || ctrlCActive) && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={showFallbackBar ? onHideCtrlCFallback : onEnableCtrlCFallback}
-            >
-              <ClipboardCopy size={14} strokeWidth={1.75} aria-hidden="true" />
-              <span>{showFallbackBar ? t.gear.hideCtrlC : t.gear.useCtrlC}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => onOpenManualPaste(undefined)}
+          >
+            <ClipboardPaste size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>{t.gear.pasteManual}</span>
+          </button>
         </div>
 
-        {/* Optional Ctrl+C fallback strip — hidden by default until user opts in or enables it in Settings */}
-        {showFallbackBar && (
-          <div className="fallback-bar">
-            <div className="fallback-left">
-              <button
-                type="button"
-                className={`pill-toggle ${ctrlCActive ? 'on' : ''}`}
-                aria-pressed={ctrlCActive}
-                onClick={onToggleCtrlCWatcher}
-              >
-                <span>{ctrlCActive ? t.gear.ctrlCActive : t.gear.ctrlCPaused}</span>
-              </button>
-              <span className="fallback-hint">{t.gear.ctrlCHint}</span>
-            </div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => onOpenManualPaste(undefined)}
-            >
-              <span>{t.gear.pasteManual}</span>
-            </button>
-          </div>
-        )}
+        {/* Persistent 1-line capture cue strip — toggles visual state only (zero layout jump) */}
+        <div className={`fallback-bar${ctrlCActive ? ' active' : ''}`}>
+          <span className="fallback-hint" title={t.gear.ctrlCHint}>
+            {t.gear.ctrlCHint}
+          </span>
+        </div>
 
         <div className="paperdoll">
           {renderSlotTile(weaponSet === 1 ? 'Weapon1' : 'Weapon2', true)}
@@ -268,9 +244,7 @@ export function EquipmentPaperdoll({
             <>
               <div className="inspector-head">
                 <div>
-                  <div className="slot-label">
-                    {lang === 'en' ? SLOT_LABELS[activeSlot].en : SLOT_LABELS[activeSlot].pt}
-                  </div>
+                  <div className="slot-label">{activeSlotLabel}</div>
                   <div className={`inspector-name rarity-${activeItem.rarity}`}>
                     {activeItem.name}
                   </div>
@@ -328,12 +302,24 @@ export function EquipmentPaperdoll({
                 </ul>
               )}
             </>
-          ) : (
-            <div className="inspector-empty">
-              {activeSlot
-                ? `${lang === 'en' ? SLOT_LABELS[activeSlot].en : SLOT_LABELS[activeSlot].pt} — ${t.gear.emptySlot}`
-                : t.gear.selectSlotHint}
+          ) : activeSlot ? (
+            <div className="inspector-empty-box">
+              <span>
+                {activeSlotLabel} — {t.gear.emptySlot}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onOpenManualPaste(activeSlot)}
+              >
+                <ClipboardCopy size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span>
+                  {t.gear.pasteIntoSlot} {activeSlotLabel}
+                </span>
+              </button>
             </div>
+          ) : (
+            <div className="inspector-empty">{t.gear.selectSlotHint}</div>
           )}
         </section>
 

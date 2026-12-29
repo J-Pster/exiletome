@@ -1,22 +1,41 @@
-import { FormEvent, RefObject, useEffect, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, RefObject, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Copy,
   Download,
   ExternalLink,
-  KeyRound,
+  FileUp,
   ShieldCheck,
   Upload,
   X,
 } from 'lucide-react';
 import { LOCAL_API_BASE } from '../api';
 import { SLOT_LABELS, UI_COPY } from '../i18n';
-import {
-  GearSlot,
-  GggCharacterSummary,
-  Language,
-  RuntimeStatus,
-} from '../types';
+import { GearSlot, Language, RuntimeStatus } from '../types';
+
+const MAX_LOCAL_XML_BYTES = 1_500_000;
+const XML_ROOT_SCAN_LIMIT = 4096;
+
+function hasPobRootTag(raw: string): boolean {
+  if (!raw || !raw.startsWith('<')) return false;
+  const head = raw.slice(0, XML_ROOT_SCAN_LIMIT);
+  let i = 0;
+  while (i < head.length) {
+    while (i < head.length && /\s/.test(head[i])) i += 1;
+    if (head.startsWith('<?', i)) {
+      const end = head.indexOf('?>', i + 2);
+      if (end === -1) return false;
+      i = end + 2;
+    } else if (head.startsWith('<!--', i)) {
+      const end = head.indexOf('-->', i + 4);
+      if (end === -1) return false;
+      i = end + 3;
+    } else {
+      break;
+    }
+  }
+  return /^<PathOfBuilding2?(?=[\s/>])/i.test(head.slice(i));
+}
 
 const MANUAL_SLOTS: GearSlot[] = [
   'Weapon1',
@@ -160,305 +179,7 @@ function useDialogFocus({
   }, [open, containerRef, initialFocusRef, shouldRestoreFocusRef, returnFocusRef]);
 }
 
-/* ==================== OAuth Modal ==================== */
-interface OAuthDialogProps {
-  open: boolean;
-  lang: Language;
-  status: RuntimeStatus | null;
-  defaultCharName: string;
-  characters: GggCharacterSummary[];
-  busy: boolean;
-  returnFocusRef?: RefObject<HTMLElement | null>;
-  onClose: () => void;
-  onCopyTemplate: () => void;
-  onSaveAndAuthorize: (clientId: string, contactEmail: string) => Promise<void>;
-  onSyncCharacter: (charName: string) => Promise<void>;
-}
-
-export function OAuthDialog({
-  open,
-  lang,
-  status,
-  defaultCharName,
-  characters,
-  busy,
-  returnFocusRef,
-  onClose,
-  onCopyTemplate,
-  onSaveAndAuthorize,
-  onSyncCharacter,
-}: OAuthDialogProps) {
-  const t = UI_COPY[lang];
-  const [clientId, setClientId] = useState(status?.oauth.client_id ?? '');
-  const [email, setEmail] = useState('');
-  const [charName, setCharName] = useState(defaultCharName);
-  const [error, setError] = useState<string | null>(null);
-  const [editingCredentials, setEditingCredentials] = useState(false);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const isOpenRef = useRef(open);
-  isOpenRef.current = open;
-  const openSessionRef = useRef(0);
-  const wasOpenRef = useRef(false);
-
-  const connected = Boolean(status?.oauth.has_access_token);
-  const showAuthForm = !connected || editingCredentials;
-  const showAuthFormRef = useRef(showAuthForm);
-  showAuthFormRef.current = showAuthForm;
-
-  useDialogFocus({
-    open,
-    onClose,
-    containerRef: dialogRef,
-    initialFocusRef: inputRef,
-    returnFocusRef,
-  });
-
-  useEffect(() => {
-    if (!open) {
-      setEditingCredentials(false);
-    }
-  }, [open]);
-
-  useEffect(() => {
-    openSessionRef.current += 1;
-    setError(null);
-    return () => {
-      openSessionRef.current += 1;
-    };
-  }, [open, showAuthForm]);
-
-  useEffect(() => {
-    if (!open) {
-      wasOpenRef.current = false;
-      return;
-    }
-    const justOpened = !wasOpenRef.current;
-    wasOpenRef.current = true;
-    if (status?.oauth.client_id) {
-      setClientId((prev) => prev || status.oauth.client_id || '');
-    }
-    if (justOpened) {
-      setCharName(defaultCharName);
-    } else if (defaultCharName) {
-      setCharName((prev) => prev || defaultCharName);
-    }
-  }, [open, status?.oauth.client_id, defaultCharName]);
-
-  useEffect(() => {
-    if (!open) return;
-    inputRef.current?.focus();
-  }, [open, showAuthForm]);
-
-  if (!open) return null;
-
-  const handleAuthSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const trimmedId = clientId.trim();
-    if (!trimmedId) {
-      setError(t.oauth.validationClientId);
-      inputRef.current?.focus();
-      return;
-    }
-    setError(null);
-    const submitSession = openSessionRef.current;
-    try {
-      await onSaveAndAuthorize(trimmedId, email.trim());
-    } catch (err) {
-      if (isOpenRef.current && showAuthFormRef.current && openSessionRef.current === submitSession) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    }
-  };
-
-  const handleSyncSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const trimmedChar = charName.trim();
-    if (!trimmedChar) {
-      setError(t.oauth.validationChar);
-      inputRef.current?.focus();
-      return;
-    }
-    setError(null);
-    const submitSession = openSessionRef.current;
-    try {
-      await onSyncCharacter(trimmedChar);
-      if (isOpenRef.current && !showAuthFormRef.current && openSessionRef.current === submitSession) {
-        onClose();
-      }
-    } catch (err) {
-      if (isOpenRef.current && !showAuthFormRef.current && openSessionRef.current === submitSession) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    }
-  };
-
-  return (
-    <div className="backdrop" onClick={onClose}>
-      <div
-        ref={dialogRef}
-        className="dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="oauth-dialog-title"
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="dialog-head">
-          <div className="panel-title">
-            <KeyRound size={16} strokeWidth={1.75} aria-hidden="true" />
-            <h2 id="oauth-dialog-title" className="dialog-title">
-              {t.oauth.title}
-            </h2>
-            {connected && <span className="chip ok">{t.oauth.connected}</span>}
-          </div>
-          <button type="button" className="btn btn-ghost btn-icon" aria-label="Close" onClick={onClose}>
-            <X size={16} strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </div>
-
-        {!showAuthForm ? (
-          <form onSubmit={handleSyncSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {characters.length > 0 && (
-              <div className="field-group">
-                <span className="field-label">{t.oauth.chooseChar}</span>
-                <div className="char-picker-list">
-                  {characters.map((ch) => (
-                    <button
-                      key={ch.id ?? ch.name}
-                      type="button"
-                      className={`char-pick-btn ${charName === ch.name ? 'selected' : ''}`}
-                      onClick={() => {
-                        setCharName(ch.name);
-                        setError(null);
-                      }}
-                    >
-                      <span style={{ fontWeight: 600 }}>{ch.name}</span>
-                      <span className="count-muted">
-                        {ch.class} · {t.character.levelShort} {ch.level}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="field-group">
-              <label htmlFor="oauth-char-input" className="field-label">
-                {t.oauth.charPlaceholder}
-              </label>
-              <input
-                ref={inputRef}
-                id="oauth-char-input"
-                className="input"
-                value={charName}
-                onChange={(e) => {
-                  setCharName(e.target.value);
-                  if (error) setError(null);
-                }}
-                placeholder={t.oauth.charPlaceholder}
-                aria-describedby={error ? 'oauth-err' : undefined}
-              />
-              {error && (
-                <span id="oauth-err" className="field-error">
-                  {error}
-                </span>
-              )}
-            </div>
-
-            <div className="dialog-actions dialog-actions-split">
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => {
-                  setEditingCredentials(true);
-                  setError(null);
-                }}
-              >
-                <span>{t.oauth.reauthorize}</span>
-              </button>
-              <div className="dialog-actions-end">
-                <button type="button" className="btn btn-ghost" onClick={onClose}>
-                  {lang === 'en' ? 'Cancel' : 'Cancelar'}
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={busy}>
-                  <span>{t.oauth.syncBtn}</span>
-                </button>
-              </div>
-            </div>
-          </form>
-        ) : (
-          <form onSubmit={handleAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="step-row">
-              <span>{t.oauth.step1}</span>
-              <button type="button" className="btn btn-sm" onClick={onCopyTemplate}>
-                <Copy size={13} strokeWidth={1.75} aria-hidden="true" />
-                <span>{t.oauth.copyEmail}</span>
-              </button>
-            </div>
-
-            <div className="field-group">
-              <label htmlFor="oauth-client-id" className="field-label">
-                {t.oauth.step2}
-              </label>
-              <input
-                ref={inputRef}
-                id="oauth-client-id"
-                className="input"
-                value={clientId}
-                onChange={(e) => {
-                  setClientId(e.target.value);
-                  if (error) setError(null);
-                }}
-                placeholder={t.oauth.clientId}
-                aria-describedby={error ? 'oauth-err' : undefined}
-              />
-              <input
-                type="email"
-                className="input"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder={t.oauth.contactEmail}
-                aria-label={t.oauth.contactEmail}
-              />
-              {error && (
-                <span id="oauth-err" className="field-error">
-                  {error}
-                </span>
-              )}
-            </div>
-
-            <div className={`dialog-actions ${connected ? 'dialog-actions-split' : ''}`}>
-              {connected && (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => {
-                    setEditingCredentials(false);
-                    setError(null);
-                  }}
-                >
-                  <span>{t.oauth.backToSync}</span>
-                </button>
-              )}
-              <div className="dialog-actions-end">
-                <button type="button" className="btn btn-ghost" onClick={onClose}>
-                  {lang === 'en' ? 'Cancel' : 'Cancelar'}
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={busy}>
-                  <ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{connected ? t.oauth.authorize : t.oauth.saveAndAuthorize}</span>
-                </button>
-              </div>
-            </div>
-          </form>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/* ==================== PoB2 Import Modal ==================== */
+/* ==================== Self-Explanatory PoB2 Import Modal ==================== */
 interface Pob2DialogProps {
   open: boolean;
   lang: Language;
@@ -466,14 +187,25 @@ interface Pob2DialogProps {
   returnFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   onImport: (input: string) => Promise<void>;
+  onOpenPob2Website: () => void;
 }
 
-export function Pob2Dialog({ open, lang, busy, returnFocusRef, onClose, onImport }: Pob2DialogProps) {
+export function Pob2Dialog({
+  open,
+  lang,
+  busy,
+  returnFocusRef,
+  onClose,
+  onImport,
+  onOpenPob2Website,
+}: Pob2DialogProps) {
   const t = UI_COPY[lang];
   const [value, setValue] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [readingFile, setReadingFile] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const isOpenRef = useRef(open);
   isOpenRef.current = open;
   const openSessionRef = useRef(0);
@@ -489,6 +221,9 @@ export function Pob2Dialog({ open, lang, busy, returnFocusRef, onClose, onImport
   useEffect(() => {
     openSessionRef.current += 1;
     setError(null);
+    if (!open) {
+      setReadingFile(false);
+    }
     return () => {
       openSessionRef.current += 1;
     };
@@ -498,9 +233,15 @@ export function Pob2Dialog({ open, lang, busy, returnFocusRef, onClose, onImport
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (readingFile) return;
     const trimmed = value.trim();
     if (!trimmed) {
       setError(t.pob.validationEmpty);
+      textareaRef.current?.focus();
+      return;
+    }
+    if (trimmed.startsWith('<') && !hasPobRootTag(trimmed)) {
+      setError(t.pob.validationXmlInvalid);
       textareaRef.current?.focus();
       return;
     }
@@ -515,6 +256,47 @@ export function Pob2Dialog({ open, lang, busy, returnFocusRef, onClose, onImport
     } catch (err) {
       if (isOpenRef.current && openSessionRef.current === submitSession) {
         setError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
+
+  const handleXmlFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || busy || readingFile) return;
+
+    if (file.size > MAX_LOCAL_XML_BYTES) {
+      setError(t.pob.validationFileSize);
+      textareaRef.current?.focus();
+      return;
+    }
+
+    setError(null);
+    setReadingFile(true);
+    const readSession = openSessionRef.current;
+
+    try {
+      const raw = (await file.text()).trim();
+      if (!isOpenRef.current || openSessionRef.current !== readSession) return;
+
+      if (!hasPobRootTag(raw)) {
+        setError(t.pob.validationXmlInvalid);
+        textareaRef.current?.focus();
+        return;
+      }
+
+      await onImport(raw);
+      if (isOpenRef.current && openSessionRef.current === readSession) {
+        setValue('');
+        onClose();
+      }
+    } catch (err) {
+      if (isOpenRef.current && openSessionRef.current === readSession) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (isOpenRef.current && openSessionRef.current === readSession) {
+        setReadingFile(false);
       }
     }
   };
@@ -537,15 +319,58 @@ export function Pob2Dialog({ open, lang, busy, returnFocusRef, onClose, onImport
               {t.pob.title}
             </h2>
           </div>
-          <button type="button" className="btn btn-ghost btn-icon" aria-label="Close" onClick={onClose}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            aria-label="Close"
+            onClick={onClose}
+          >
             <X size={16} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
 
+        <ol className="guide-steps">
+          <li className="guide-step">
+            <span className="guide-step-num" aria-hidden="true">1</span>
+            <span>{t.pob.step1}</span>
+          </li>
+          <li className="guide-step">
+            <span className="guide-step-num" aria-hidden="true">2</span>
+            <span>{t.pob.step2}</span>
+          </li>
+          <li className="guide-step">
+            <span className="guide-step-num" aria-hidden="true">3</span>
+            <span>{t.pob.step3}</span>
+          </li>
+        </ol>
+
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="field-group">
+            <div className="field-label-row">
+              <label htmlFor="pob-input" className="field-label">
+                {t.pob.inputLabel}
+              </label>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy || readingFile}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <FileUp size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span>{readingFile ? t.pob.loadingXml : t.pob.loadXml}</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xml,text/xml,application/xml"
+                style={{ display: 'none' }}
+                onChange={(ev) => void handleXmlFileChange(ev)}
+              />
+            </div>
+
             <textarea
               ref={textareaRef}
+              id="pob-input"
               className="textarea"
               value={value}
               onChange={(e) => {
@@ -553,7 +378,6 @@ export function Pob2Dialog({ open, lang, busy, returnFocusRef, onClose, onImport
                 if (error) setError(null);
               }}
               placeholder={t.pob.placeholder}
-              aria-label={t.pob.title}
               aria-describedby={error ? 'pob-err' : undefined}
             />
             {error && (
@@ -563,13 +387,23 @@ export function Pob2Dialog({ open, lang, busy, returnFocusRef, onClose, onImport
             )}
           </div>
 
-          <div className="dialog-actions">
-            <button type="button" className="btn btn-ghost" onClick={onClose}>
-              {lang === 'en' ? 'Cancel' : 'Cancelar'}
+          <div className="dialog-actions dialog-actions-split">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={onOpenPob2Website}
+            >
+              <ExternalLink size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>{t.pob.getPob2}</span>
             </button>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
-              <span>{t.pob.submit}</span>
-            </button>
+            <div className="dialog-actions-end">
+              <button type="button" className="btn btn-ghost" onClick={onClose}>
+                {t.pob.cancel}
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={busy || readingFile}>
+                <span>{t.pob.submit}</span>
+              </button>
+            </div>
           </div>
         </form>
       </div>
@@ -577,7 +411,7 @@ export function Pob2Dialog({ open, lang, busy, returnFocusRef, onClose, onImport
   );
 }
 
-/* ==================== Manual Paste Fallback Modal ==================== */
+/* ==================== Manual Paste Modal ==================== */
 interface PasteItemDialogProps {
   open: boolean;
   lang: Language;
@@ -666,7 +500,12 @@ export function PasteItemDialog({
           <h2 id="paste-dialog-title" className="dialog-title">
             {t.paste.title}
           </h2>
-          <button type="button" className="btn btn-ghost btn-icon" aria-label="Close" onClick={onClose}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            aria-label="Close"
+            onClick={onClose}
+          >
             <X size={16} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
@@ -708,7 +547,7 @@ export function PasteItemDialog({
 
           <div className="dialog-actions">
             <button type="button" className="btn btn-ghost" onClick={onClose}>
-              {lang === 'en' ? 'Cancel' : 'Cancelar'}
+              {t.paste.cancel}
             </button>
             <button type="submit" className="btn btn-primary" disabled={busy}>
               <span>{t.paste.submit}</span>
@@ -729,7 +568,6 @@ interface SettingsSheetProps {
   busy: boolean;
   onClose: () => void;
   onSetLang: (lang: Language) => void;
-  onOpenOAuth: () => void;
   onOpenPob2: () => void;
   onExportBuild: () => void;
   onToggleCtrlC: () => void;
@@ -744,7 +582,6 @@ export function SettingsSheet({
   busy,
   onClose,
   onSetLang,
-  onOpenOAuth,
   onOpenPob2,
   onExportBuild,
   onToggleCtrlC,
@@ -763,7 +600,6 @@ export function SettingsSheet({
 
   if (!open) return null;
 
-  const oauthReady = Boolean(status?.oauth.has_access_token);
   const ctrlCOn = Boolean(status?.clipboard_watcher_enabled);
 
   return (
@@ -781,30 +617,31 @@ export function SettingsSheet({
           <h2 id="settings-sheet-title" className="dialog-title">
             {t.settings.title}
           </h2>
-          <button type="button" className="btn btn-ghost btn-icon" aria-label="Close" onClick={onClose}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            aria-label="Close"
+            onClick={onClose}
+          >
             <X size={16} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
 
         <div className="sheet-section">
           <div className="sheet-heading">{t.settings.accountSection}</div>
+
           <div className="setting-row">
             <div>
-              <div className="setting-label">{t.settings.oauthRow}</div>
-              <div className="setting-sub">
-                {oauthReady ? t.settings.oauthReady : t.settings.oauthNotSet}
-              </div>
+              <div className="setting-label">{t.settings.ctrlCRow}</div>
+              <div className="setting-sub">{t.settings.ctrlCSub}</div>
             </div>
             <button
               type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                restoreFocusOnCloseRef.current = false;
-                onClose();
-                onOpenOAuth();
-              }}
+              className={`pill-toggle ${ctrlCOn ? 'on' : ''}`}
+              aria-pressed={ctrlCOn}
+              onClick={onToggleCtrlC}
             >
-              <span>{t.settings.configure}</span>
+              <span>{ctrlCOn ? 'ON' : 'OFF'}</span>
             </button>
           </div>
 
@@ -834,24 +671,6 @@ export function SettingsSheet({
         </div>
 
         <div className="sheet-section">
-          <div className="sheet-heading">{t.settings.fallbackSection}</div>
-          <div className="setting-row">
-            <div>
-              <div className="setting-label">{t.settings.ctrlCRow}</div>
-              <div className="setting-sub">{t.settings.ctrlCSub}</div>
-            </div>
-            <button
-              type="button"
-              className={`pill-toggle ${ctrlCOn ? 'on' : ''}`}
-              aria-pressed={ctrlCOn}
-              onClick={onToggleCtrlC}
-            >
-              <span>{ctrlCOn ? 'ON' : 'OFF'}</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="sheet-section">
           <div className="sheet-heading">{t.settings.languageSection}</div>
           <div className="setting-row">
             <div className="lang-toggle" role="group" aria-label={t.settings.languageSection}>
@@ -876,8 +695,16 @@ export function SettingsSheet({
         <div className="sheet-section">
           <div className="sheet-heading">{t.settings.systemSection}</div>
           <div className="setting-row">
-            <span className="setting-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <ShieldCheck size={15} strokeWidth={1.75} color="#71c588" aria-hidden="true" />
+            <span
+              className="setting-label"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              <ShieldCheck
+                size={15}
+                strokeWidth={1.75}
+                style={{ color: 'var(--ok)' }}
+                aria-hidden="true"
+              />
               {t.settings.tosRow}
             </span>
             <span className="kv-val ok">{t.settings.tosVal}</span>
@@ -901,7 +728,14 @@ export function SettingsSheet({
             <div className="setting-row">
               <span className="setting-label">{t.settings.localApiRow}</span>
               <span className="kv-mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                {apiOnline && <CheckCircle2 size={13} strokeWidth={1.75} color="#71c588" aria-hidden="true" />}
+                {apiOnline && (
+                  <CheckCircle2
+                    size={13}
+                    strokeWidth={1.75}
+                    style={{ color: 'var(--ok)' }}
+                    aria-hidden="true"
+                  />
+                )}
                 {status?.api_url ?? LOCAL_API_BASE}
               </span>
             </div>

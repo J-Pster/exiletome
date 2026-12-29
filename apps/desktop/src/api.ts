@@ -4,9 +4,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import {
   BuildPlannerFileEntry,
   EquippedItem,
-  GggCharacterSummary,
   LiveCharacterSnapshot,
-  OAuthConfigState,
   RuntimeStatus,
 } from './types';
 
@@ -135,46 +133,38 @@ export async function exportBuildPlanner(buildName?: string): Promise<{
   });
 }
 
-export async function fetchOAuthTemplate(): Promise<{ email: string; template: string }> {
-  return apiJson('/api/oauth/template');
-}
+const ALLOWED_EXTERNAL_HOSTS = new Set([
+  'pathofbuilding.community',
+  'www.pathofbuilding.community',
+  'pobb.in',
+]);
 
-export async function saveOAuthConfig(
-  clientId: string,
-  contactEmail: string,
-): Promise<OAuthConfigState> {
-  return apiJson('/api/oauth/config', {
-    method: 'POST',
-    body: JSON.stringify({ client_id: clientId, contact_email: contactEmail }),
-  });
-}
-
-export async function startOAuthFlow(): Promise<string> {
-  const { authorize_url } = await apiJson<{ authorize_url: string }>('/api/oauth/authorize-url', {
-    method: 'POST',
-    body: JSON.stringify({}),
-  });
-  if (isTauriRuntime()) {
-    await openUrl(authorize_url);
-  } else {
-    window.open(authorize_url, '_blank', 'noopener,noreferrer');
+export async function openExternalUrl(url: string): Promise<void> {
+  const trimmed = url.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Invalid external URL');
   }
-  return authorize_url;
-}
-
-export async function fetchOAuthCharacters(): Promise<GggCharacterSummary[]> {
-  const res = await apiJson<{ characters: GggCharacterSummary[] }>('/api/oauth/characters');
-  return res.characters ?? [];
-}
-
-export async function syncViaGggOAuth(characterName: string): Promise<{
-  items_synced: number;
-  snapshot: LiveCharacterSnapshot;
-}> {
-  return apiJson('/api/oauth/sync', {
-    method: 'POST',
-    body: JSON.stringify({ character_name: characterName }),
-  });
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Only HTTPS external URLs are allowed');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('External URL must not contain credentials');
+  }
+  if (parsed.port && parsed.port !== '443') {
+    throw new Error('Unsupported port in external URL');
+  }
+  if (!ALLOWED_EXTERNAL_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error(`Untrusted external host: ${parsed.hostname}`);
+  }
+  const safeUrl = parsed.toString();
+  if (isTauriRuntime()) {
+    await openUrl(safeUrl);
+  } else {
+    window.open(safeUrl, '_blank', 'noopener,noreferrer');
+  }
 }
 
 export async function copyToClipboard(text: string): Promise<void> {

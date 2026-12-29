@@ -12,24 +12,19 @@ import {
   checkApiHealth,
   copyToClipboard,
   exportBuildPlanner,
-  fetchOAuthCharacters,
-  fetchOAuthTemplate,
   fetchSnapshot,
   fetchStatus,
   importPob2,
+  openExternalUrl,
   probeApiHealth,
   removeEquippedItem,
-  saveOAuthConfig,
   setClipboardWatcher,
-  startOAuthFlow,
   subscribeLiveEvents,
   syncClientLogNow,
-  syncViaGggOAuth,
 } from './api';
 import { BrandMark } from './components/BrandMark';
 import { EquipmentPaperdoll } from './components/EquipmentPaperdoll';
 import {
-  OAuthDialog,
   PasteItemDialog,
   Pob2Dialog,
   SettingsSheet,
@@ -38,14 +33,15 @@ import { PassivesView } from './components/PassivesView';
 import { UI_COPY } from './i18n';
 import {
   GearSlot,
-  GggCharacterSummary,
   Language,
   LiveCharacterSnapshot,
   RuntimeStatus,
 } from './types';
 
 type TabId = 'character' | 'passives';
-type ActiveOverlay = 'oauth' | 'pob' | 'paste' | 'settings' | null;
+type ActiveOverlay = 'pob' | 'paste' | 'settings' | null;
+
+const POB2_COMMUNITY_URL = 'https://pathofbuilding.community/';
 
 const EMPTY_SNAPSHOT: LiveCharacterSnapshot = {
   schema_version: 1,
@@ -80,14 +76,10 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
 
-  // Focused overlays & optional fallback UI state
   const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null);
-  const [oauthChars, setOAuthChars] = useState<GggCharacterSummary[]>([]);
   const [pasteSlot, setPasteSlot] = useState<GearSlot | undefined>(undefined);
-  const [showCtrlCFallback, setShowCtrlCFallback] = useState(false);
   const [activityExpanded, setActivityExpanded] = useState(false);
 
-  const oauthOpen = activeOverlay === 'oauth';
   const pobOpen = activeOverlay === 'pob';
   const pasteOpen = activeOverlay === 'paste';
   const settingsOpen = activeOverlay === 'settings';
@@ -98,6 +90,7 @@ export function App() {
   const snapshotEventSeqRef = useRef(0);
   const healthProbeSeqRef = useRef(0);
   const removingItemRef = useRef(false);
+  const togglingCtrlCRef = useRef(false);
   const activeOverlayRef = useRef<ActiveOverlay>(null);
   activeOverlayRef.current = activeOverlay;
   const settingsBtnRef = useRef<HTMLButtonElement>(null);
@@ -200,7 +193,7 @@ export function App() {
       },
       (info) => {
         if (cancelled) return;
-        showToast(`${info.name} → ${info.slot}`);
+        showToast(`${info.name} (${info.slot})`);
       },
       (nextStatus) => {
         if (cancelled) return;
@@ -238,22 +231,6 @@ export function App() {
     };
   }, [refreshAll, refreshStatusAndHealth, showToast]);
 
-  // Auto-fetch GGG characters when opening OAuth dialog while already authorized
-  useEffect(() => {
-    if (!oauthOpen || !status?.oauth.has_access_token) return;
-    let active = true;
-    fetchOAuthCharacters()
-      .then((chars) => {
-        if (active) setOAuthChars(chars);
-      })
-      .catch(() => {
-        // Fallback cleanly to manual name field if network unavailable
-      });
-    return () => {
-      active = false;
-    };
-  }, [oauthOpen, status?.oauth.has_access_token]);
-
   const handleSyncLog = async () => {
     setBusy(true);
     const snapshotSeqBefore = snapshotEventSeqRef.current;
@@ -281,7 +258,12 @@ export function App() {
   };
 
   const handleToggleCtrlCWatcher = async () => {
-    if (!status) return;
+    if (togglingCtrlCRef.current) return;
+    if (!status) {
+      showToast(t.toasts.serviceUnavailable, true);
+      return;
+    }
+    togglingCtrlCRef.current = true;
     try {
       const next = await setClipboardWatcher(!status.clipboard_watcher_enabled);
       statusEventSeqRef.current += 1;
@@ -289,20 +271,8 @@ export function App() {
       showToast(next ? t.gear.ctrlCActive : t.gear.ctrlCPaused);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleEnableCtrlCFallback = async () => {
-    setShowCtrlCFallback(true);
-    if (status && !status.clipboard_watcher_enabled) {
-      await handleToggleCtrlCWatcher();
-    }
-  };
-
-  const handleHideCtrlCFallback = async () => {
-    setShowCtrlCFallback(false);
-    if (status?.clipboard_watcher_enabled) {
-      await handleToggleCtrlCWatcher();
+    } finally {
+      togglingCtrlCRef.current = false;
     }
   };
 
@@ -316,7 +286,7 @@ export function App() {
         snapshotEventSeqRef.current += 1;
         setSnapshot(snap);
       }
-      showToast(`${res.item.name} → ${res.slot}`);
+      showToast(`${res.item.name} (${res.slot})`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
       throw err;
@@ -378,62 +348,10 @@ export function App() {
     }
   };
 
-  const handleCopyOAuthTemplate = async () => {
-    try {
-      const { template } = await fetchOAuthTemplate();
-      await copyToClipboard(template);
-      showToast(t.toasts.copiedEmail);
-    } catch (err) {
+  const handleOpenPob2Website = () => {
+    void openExternalUrl(POB2_COMMUNITY_URL).catch((err) => {
       showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleSaveAndAuthorizeOAuth = async (clientId: string, contactEmail: string) => {
-    setBusy(true);
-    try {
-      const oauth = await saveOAuthConfig(clientId, contactEmail);
-      statusEventSeqRef.current += 1;
-      setStatus((prev) => (prev ? { ...prev, oauth } : prev));
-      await startOAuthFlow();
-      showToast(t.toasts.oauthOpened);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-      throw err;
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSyncOAuthCharacter = async (charName: string) => {
-    setBusy(true);
-    const snapshotSeqBefore = snapshotEventSeqRef.current;
-    try {
-      const res = await syncViaGggOAuth(charName);
-      if (snapshotEventSeqRef.current === snapshotSeqBefore) {
-        snapshotEventSeqRef.current += 1;
-        setSnapshot(res.snapshot);
-      }
-      showToast(`${charName}: ${res.items_synced} ${t.character.gear}`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-      throw err;
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleQuickOAuthSync = () => {
-    const knownName = snapshot.character.character_name;
-    if (knownName && status?.oauth.has_access_token) {
-      void handleSyncOAuthCharacter(knownName).catch(() => {
-        if (activeOverlayRef.current !== null) return;
-        dialogReturnFocusRef.current = null;
-        setActiveOverlay((prev) => (prev === null ? 'oauth' : prev));
-      });
-    } else {
-      dialogReturnFocusRef.current = null;
-      setActiveOverlay('oauth');
-    }
+    });
   };
 
   const passiveCount =
@@ -604,15 +522,7 @@ export function App() {
                 snapshot={snapshot}
                 status={status}
                 busy={busy}
-                showCtrlCFallback={showCtrlCFallback}
-                onEnableCtrlCFallback={handleEnableCtrlCFallback}
-                onHideCtrlCFallback={handleHideCtrlCFallback}
                 onToggleCtrlCWatcher={handleToggleCtrlCWatcher}
-                onOpenOAuth={() => {
-                  dialogReturnFocusRef.current = null;
-                  setActiveOverlay('oauth');
-                }}
-                onQuickOAuthSync={handleQuickOAuthSync}
                 onOpenPob2={() => {
                   dialogReturnFocusRef.current = null;
                   setActiveOverlay('pob');
@@ -675,25 +585,6 @@ export function App() {
       </main>
 
       {/* Focused Modals & Settings Slide-Over */}
-      <OAuthDialog
-        open={oauthOpen}
-        lang={lang}
-        status={status}
-        defaultCharName={char.character_name ?? ''}
-        characters={oauthChars}
-        busy={busy}
-        returnFocusRef={dialogReturnFocusRef}
-        onClose={() => {
-          setActiveOverlay((prev) => (prev === 'oauth' ? null : prev));
-          if (activeOverlayRef.current === 'oauth') {
-            dialogReturnFocusRef.current = null;
-          }
-        }}
-        onCopyTemplate={handleCopyOAuthTemplate}
-        onSaveAndAuthorize={handleSaveAndAuthorizeOAuth}
-        onSyncCharacter={handleSyncOAuthCharacter}
-      />
-
       <Pob2Dialog
         open={pobOpen}
         lang={lang}
@@ -706,6 +597,7 @@ export function App() {
           }
         }}
         onImport={handleImportPob2}
+        onOpenPob2Website={handleOpenPob2Website}
       />
 
       <PasteItemDialog
@@ -725,10 +617,6 @@ export function App() {
         busy={busy}
         onClose={() => setActiveOverlay((prev) => (prev === 'settings' ? null : prev))}
         onSetLang={setLang}
-        onOpenOAuth={() => {
-          dialogReturnFocusRef.current = settingsBtnRef.current;
-          setActiveOverlay('oauth');
-        }}
         onOpenPob2={() => {
           dialogReturnFocusRef.current = settingsBtnRef.current;
           setActiveOverlay('pob');
