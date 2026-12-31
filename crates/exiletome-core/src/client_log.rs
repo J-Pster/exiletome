@@ -421,10 +421,7 @@ pub fn apply_parsed_client_log(
         snapshot.character.current_scene_name = parsed.current_scene_name;
         snapshot.character.last_log_timestamp = parsed.last_log_timestamp;
 
-        let has_external_char_source = snapshot.active_sources.contains(&DataSource::GggOAuth)
-            || snapshot
-                .active_sources
-                .contains(&DataSource::PathOfBuilding2);
+        let has_external_char_source = snapshot.active_sources.contains(&DataSource::GggOAuth);
         if parsed.character_name.is_some() || !has_external_char_source {
             snapshot.character.character_name = parsed.character_name;
         }

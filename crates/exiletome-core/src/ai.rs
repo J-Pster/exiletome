@@ -1,0 +1,1736 @@
+use crate::ledger::{
+    build_ai_context_json, BuildPathOption, CharacterLedger, DropVerdict, EvaluatedDrop,
+    LedgerPatch,
+};
+use crate::models::{CapturedStashItem, DataSource, GearSlot, ItemRarity, LiveCharacterSnapshot};
+use crate::store::{load_json_or_default, save_json_atomic, PrivateTempDir, PrivateTempImage};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use chrono::Utc;
+use directories::BaseDirs;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use thiserror::Error;
+use tokio::process::Command;
+
+const AI_TURN_TIMEOUT_SECS: u64 = 120;
+const AI_TEST_TIMEOUT_SECS: u64 = 45;
+const MAX_VISION_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Error)]
+pub enum AiError {
+    #[error("AI provider is not configured yet. Connect Antigravity, Claude, ChatGPT, or an API key in Setup.")]
+    NotConfigured,
+    #[error(
+        "CLI binary '{binary}' was not found on this machine. Install it or switch to an API key."
+    )]
+    CliNotFound { binary: String },
+    #[error("Missing API key for {provider}. Paste your API key in Settings.")]
+    MissingApiKey { provider: String },
+    #[error("AI CLI failed ({provider}): {detail}")]
+    CliFailed { provider: String, detail: String },
+    #[error("AI request timed out after {secs}s ({provider})")]
+    TimedOut { provider: String, secs: u64 },
+    #[error("AI HTTP error ({status}): {body}")]
+    HttpApi { status: u16, body: String },
+    #[error("HTTP transport error: {0}")]
+    Transport(#[from] reqwest::Error),
+    #[error("Could not parse structured AI response: {0}")]
+    InvalidResponse(String),
+    #[error("Invalid screen image for AI Vision: {0}")]
+    InvalidImage(String),
+    #[error("Invalid AI model identifier: {0}")]
+    InvalidModel(String),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProviderKind {
+    #[default]
+    AntigravityCli,
+    GeminiApi,
+    ClaudeCli,
+    AnthropicApi,
+    CodexCli,
+    #[serde(rename = "openai_api")]
+    OpenAiApi,
+}
+
+impl AiProviderKind {
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            AiProviderKind::AntigravityCli => "Antigravity (Gemini Subscription)",
+            AiProviderKind::GeminiApi => "Gemini API Key",
+            AiProviderKind::ClaudeCli => "Claude Code (Subscription)",
+            AiProviderKind::AnthropicApi => "Anthropic Claude API Key",
+            AiProviderKind::CodexCli => "Codex / ChatGPT (Subscription)",
+            AiProviderKind::OpenAiApi => "OpenAI ChatGPT API Key",
+        }
+    }
+
+    pub fn cli_binary_name(&self) -> Option<&'static str> {
+        match self {
+            AiProviderKind::AntigravityCli => Some("agy"),
+            AiProviderKind::ClaudeCli => Some("claude"),
+            AiProviderKind::CodexCli => Some("codex"),
+            AiProviderKind::GeminiApi
+            | AiProviderKind::AnthropicApi
+            | AiProviderKind::OpenAiApi => None,
+        }
+    }
+
+    pub fn cli_env_var_name(&self) -> Option<&'static str> {
+        match self {
+            AiProviderKind::AntigravityCli => Some("EXILETOME_AGY_BIN"),
+            AiProviderKind::ClaudeCli => Some("EXILETOME_CLAUDE_BIN"),
+            AiProviderKind::CodexCli => Some("EXILETOME_CODEX_BIN"),
+            AiProviderKind::GeminiApi
+            | AiProviderKind::AnthropicApi
+            | AiProviderKind::OpenAiApi => None,
+        }
+    }
+
+    pub fn default_model(&self) -> &'static str {
+        match self {
+            AiProviderKind::AntigravityCli => "",
+            AiProviderKind::GeminiApi => "gemini-2.5-flash",
+            AiProviderKind::ClaudeCli => "",
+            AiProviderKind::AnthropicApi => "claude-sonnet-4-6",
+            AiProviderKind::CodexCli => "",
+            AiProviderKind::OpenAiApi => "gpt-4.1-mini",
+        }
+    }
+}
+
+/// Validates an optional custom AI model identifier against a strict allowlist:
+/// empty (use provider default) or `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$` with no `..` segments.
+pub fn validate_model_name(model: &str) -> Result<(), AiError> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.len() > 128 {
+        return Err(AiError::InvalidModel(
+            "Model name must be 128 characters or fewer.".to_string(),
+        ));
+    }
+    if trimmed.contains("..") {
+        return Err(AiError::InvalidModel(
+            "Model name must not contain '..'.".to_string(),
+        ));
+    }
+    let bytes = trimmed.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric() {
+        return Err(AiError::InvalidModel(
+            "Model name must start with an ASCII letter or digit.".to_string(),
+        ));
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'))
+    {
+        return Err(AiError::InvalidModel(
+            "Model name contains disallowed characters.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Persisted AI configuration stored at `~/.exiletome/ai-config.json` (0600 on Unix).
+/// API keys are NEVER exposed back in plaintext over HTTP.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiConfig {
+    #[serde(default)]
+    pub provider: AiProviderKind,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub gemini_api_key: String,
+    #[serde(default)]
+    pub anthropic_api_key: String,
+    #[serde(default)]
+    pub openai_api_key: String,
+    #[serde(default = "default_lang")]
+    pub response_language: String,
+}
+
+fn default_lang() -> String {
+    "pt-BR".to_string()
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            provider: AiProviderKind::AntigravityCli,
+            model: String::new(),
+            gemini_api_key: String::new(),
+            anthropic_api_key: String::new(),
+            openai_api_key: String::new(),
+            response_language: default_lang(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CliDetectionInfo {
+    pub installed: bool,
+    pub path: Option<String>,
+}
+
+/// Safe public projection of `AiConfig` returned to the UI (no raw secrets!).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiPublicStatus {
+    pub provider: AiProviderKind,
+    pub provider_label: String,
+    /// Raw custom model override (empty string when using the provider's default model).
+    pub model: String,
+    /// Default model used by `provider` when `model` is empty.
+    pub default_model: String,
+    pub response_language: String,
+    pub configured: bool,
+    pub has_gemini_key: bool,
+    pub has_anthropic_key: bool,
+    pub has_openai_key: bool,
+    pub agy_cli: CliDetectionInfo,
+    pub claude_cli: CliDetectionInfo,
+    pub codex_cli: CliDetectionInfo,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiConfigUpdate {
+    pub provider: Option<AiProviderKind>,
+    pub model: Option<String>,
+    pub gemini_api_key: Option<String>,
+    pub anthropic_api_key: Option<String>,
+    pub openai_api_key: Option<String>,
+    pub response_language: Option<String>,
+}
+
+impl AiConfig {
+    pub fn apply_update(&mut self, upd: AiConfigUpdate) -> Result<(), AiError> {
+        let next_model = match upd.model {
+            Some(m) => {
+                let trimmed = m.trim().to_string();
+                validate_model_name(&trimmed)?;
+                Some(trimmed)
+            }
+            None => None,
+        };
+
+        let provider_changed = upd.provider.is_some_and(|p| p != self.provider);
+
+        if let Some(p) = upd.provider {
+            self.provider = p;
+        }
+        if let Some(m) = next_model {
+            self.model = m;
+        } else if provider_changed {
+            self.model.clear();
+        }
+        if let Some(k) = upd.gemini_api_key {
+            let trimmed = k.trim();
+            if !trimmed.is_empty() {
+                self.gemini_api_key = trimmed.to_string();
+            }
+        }
+        if let Some(k) = upd.anthropic_api_key {
+            let trimmed = k.trim();
+            if !trimmed.is_empty() {
+                self.anthropic_api_key = trimmed.to_string();
+            }
+        }
+        if let Some(k) = upd.openai_api_key {
+            let trimmed = k.trim();
+            if !trimmed.is_empty() {
+                self.openai_api_key = trimmed.to_string();
+            }
+        }
+        if let Some(lang) = upd.response_language {
+            let trimmed = lang.trim();
+            if matches!(trimmed, "en" | "pt-BR") {
+                self.response_language = trimmed.to_string();
+            }
+        }
+        Ok(())
+    }
+
+    pub fn effective_model(&self) -> String {
+        let trimmed = self.model.trim();
+        if trimmed.is_empty() {
+            self.provider.default_model().to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    pub fn resolve_cli_path(&self, kind: AiProviderKind) -> Option<PathBuf> {
+        let env_var = kind.cli_env_var_name()?;
+        if let Ok(raw) = std::env::var(env_var) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if is_executable_file(&p) {
+                    return Some(p);
+                }
+            }
+        }
+        let bin = kind.cli_binary_name()?;
+        find_executable(bin)
+    }
+
+    pub fn public_status(&self) -> AiPublicStatus {
+        let agy_path = self.resolve_cli_path(AiProviderKind::AntigravityCli);
+        let claude_path = self.resolve_cli_path(AiProviderKind::ClaudeCli);
+        let codex_path = self.resolve_cli_path(AiProviderKind::CodexCli);
+
+        let configured = match self.provider {
+            AiProviderKind::AntigravityCli => agy_path.is_some(),
+            AiProviderKind::ClaudeCli => claude_path.is_some(),
+            AiProviderKind::CodexCli => codex_path.is_some(),
+            AiProviderKind::GeminiApi => !self.gemini_api_key.trim().is_empty(),
+            AiProviderKind::AnthropicApi => !self.anthropic_api_key.trim().is_empty(),
+            AiProviderKind::OpenAiApi => !self.openai_api_key.trim().is_empty(),
+        };
+
+        AiPublicStatus {
+            provider: self.provider,
+            provider_label: self.provider.display_name().to_string(),
+            model: self.model.trim().to_string(),
+            default_model: self.provider.default_model().to_string(),
+            response_language: self.response_language.clone(),
+            configured,
+            has_gemini_key: !self.gemini_api_key.trim().is_empty(),
+            has_anthropic_key: !self.anthropic_api_key.trim().is_empty(),
+            has_openai_key: !self.openai_api_key.trim().is_empty(),
+            agy_cli: CliDetectionInfo {
+                installed: agy_path.is_some(),
+                path: agy_path.map(|p| p.to_string_lossy().to_string()),
+            },
+            claude_cli: CliDetectionInfo {
+                installed: claude_path.is_some(),
+                path: claude_path.map(|p| p.to_string_lossy().to_string()),
+            },
+            codex_cli: CliDetectionInfo {
+                installed: codex_path.is_some(),
+                path: codex_path.map(|p| p.to_string_lossy().to_string()),
+            },
+        }
+    }
+}
+
+pub(crate) fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub fn load_ai_config(path: &Path) -> AiConfig {
+    load_json_or_default(path)
+}
+
+pub fn save_ai_config_atomic(path: &Path, config: &AiConfig) -> std::io::Result<()> {
+    save_json_atomic(path, config, true)
+}
+
+/// Passively searches standard PATH and user install locations for a CLI executable
+/// (`agy`, `claude`, `codex`) without invoking it.
+pub fn find_executable(name: &str) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let exe_names: Vec<String> = if cfg!(windows) {
+        vec![
+            format!("{name}.exe"),
+            format!("{name}.cmd"),
+            name.to_string(),
+        ]
+    } else {
+        vec![name.to_string()]
+    };
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for exe in &exe_names {
+                candidates.push(dir.join(exe));
+            }
+        }
+    }
+
+    if let Some(base) = BaseDirs::new() {
+        let home = base.home_dir();
+        let extra_dirs = [
+            home.join(".local/bin"),
+            home.join(".npm-global/bin"),
+            home.join(".cargo/bin"),
+            home.join("bin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+        ];
+        for dir in extra_dirs {
+            for exe in &exe_names {
+                candidates.push(dir.join(exe));
+            }
+        }
+    }
+
+    candidates.into_iter().find(|p| is_executable_file(p))
+}
+
+/// Spawns the official CLI sign-in command (`agy login` / `claude auth login` / `codex login`)
+/// so the user completes subscription authentication directly in their browser (same pattern as Harpia).
+pub fn launch_cli_login(config: &AiConfig, kind: AiProviderKind) -> Result<String, AiError> {
+    let Some(bin_name) = kind.cli_binary_name() else {
+        return Err(AiError::InvalidResponse(
+            "API key providers do not use browser CLI login.".to_string(),
+        ));
+    };
+    let exe = config
+        .resolve_cli_path(kind)
+        .ok_or_else(|| AiError::CliNotFound {
+            binary: bin_name.to_string(),
+        })?;
+
+    let args: &[&str] = match kind {
+        AiProviderKind::AntigravityCli => &["login"],
+        AiProviderKind::ClaudeCli => &["auth", "login"],
+        AiProviderKind::CodexCli => &["login"],
+        _ => &[],
+    };
+
+    std::process::Command::new(&exe)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+
+    Ok(format!(
+        "Started '{} {}' — complete sign-in in your browser, then click Test Connection.",
+        bin_name,
+        args.join(" ")
+    ))
+}
+
+/// Extracts the outermost balanced JSON object `{ ... }` from an AI text response,
+/// cleanly handling optional markdown ```json fences or surrounding prose.
+fn scan_balanced_json_object(input: &str) -> Option<serde_json::Value> {
+    let bytes = input.as_bytes();
+    let mut start_idx: Option<usize> = None;
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut escaped = false;
+
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => {
+                if depth == 0 {
+                    start_idx = Some(i);
+                }
+                depth += 1;
+            }
+            b'}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(s) = start_idx {
+                        let slice = &input[s..=i];
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(slice) {
+                            if val.is_object() {
+                                return Some(val);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+pub fn extract_json_object(raw: &str) -> Result<serde_json::Value, AiError> {
+    let trimmed = raw.trim();
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if val.is_object() {
+            return Ok(val);
+        }
+    }
+
+    // Strip fenced markdown block if present
+    let candidate = if let Some(start) = trimmed.find("```") {
+        let rest = &trimmed[start + 3..];
+        let after_lang = rest.find('\n').map(|i| &rest[i + 1..]).unwrap_or(rest);
+        if let Some(end) = after_lang.rfind("```") {
+            after_lang[..end].trim()
+        } else {
+            after_lang.trim()
+        }
+    } else {
+        trimmed
+    };
+
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(candidate) {
+        if val.is_object() {
+            return Ok(val);
+        }
+    }
+
+    if let Some(val) = scan_balanced_json_object(candidate) {
+        return Ok(val);
+    }
+    if candidate != trimmed {
+        if let Some(val) = scan_balanced_json_object(trimmed) {
+            return Ok(val);
+        }
+    }
+
+    Err(AiError::InvalidResponse(format!(
+        "Expected JSON object in AI output, received: {}",
+        trimmed.chars().take(240).collect::<String>()
+    )))
+}
+
+fn validate_vision_image(path: &Path) -> Result<(Vec<u8>, &'static str), AiError> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| AiError::InvalidImage(format!("Cannot read image file: {e}")))?;
+    if !meta.is_file() {
+        return Err(AiError::InvalidImage("Not a regular file".to_string()));
+    }
+    if meta.len() == 0 || meta.len() > MAX_VISION_IMAGE_BYTES {
+        return Err(AiError::InvalidImage(
+            "Image size must be between 1 byte and 8 MB".to_string(),
+        ));
+    }
+    let bytes = std::fs::read(path)?;
+    let mime = if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        return Err(AiError::InvalidImage(
+            "Only PNG, JPEG, and WebP images are supported".to_string(),
+        ));
+    };
+    Ok((bytes, mime))
+}
+
+fn is_inside_private_vision_dir(img: &Path) -> bool {
+    if !img.is_absolute() {
+        return false;
+    }
+    let Some(parent) = img.parent() else {
+        return false;
+    };
+    let Ok(parent_meta) = std::fs::symlink_metadata(parent) else {
+        return false;
+    };
+    if !parent_meta.is_dir() || parent_meta.file_type().is_symlink() {
+        return false;
+    }
+    let Some(grandparent) = parent.parent() else {
+        return false;
+    };
+    let expected_root = crate::discovery::default_exiletome_dir().join("tmp");
+    let (Ok(gp_canon), Ok(root_canon)) = (
+        std::fs::canonicalize(grandparent),
+        std::fs::canonicalize(&expected_root),
+    ) else {
+        return false;
+    };
+    if gp_canon != root_canon {
+        return false;
+    }
+    std::fs::read_dir(parent)
+        .ok()
+        .map(|it| it.filter_map(Result::ok).count() == 1)
+        .unwrap_or(false)
+}
+
+fn ext_for_mime(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        _ => "png",
+    }
+}
+
+/// Ensures the vision image passed to CLI `--add-dir` / `-i` resides inside a dedicated single-file
+/// private directory under `~/.exiletome/tmp/`, staging it into a RAII `PrivateTempImage` if not.
+fn prepare_cli_vision_image(
+    img: &Path,
+) -> Result<(PathBuf, PathBuf, Option<PrivateTempImage>), AiError> {
+    let (bytes, mime) = validate_vision_image(img)?;
+    if is_inside_private_vision_dir(img) {
+        if let Some(parent) = img.parent() {
+            return Ok((img.to_path_buf(), parent.to_path_buf(), None));
+        }
+    }
+    let staged = PrivateTempImage::create_with_bytes(ext_for_mime(mime), &bytes)?;
+    let file_path = staged.path().to_path_buf();
+    let dir_path = staged.dir().to_path_buf();
+    Ok((file_path, dir_path, Some(staged)))
+}
+
+enum CliWorkDirGuard {
+    StagedImage(PrivateTempImage),
+    EmptyDir(PrivateTempDir),
+    Borrowed(PathBuf),
+}
+
+impl CliWorkDirGuard {
+    fn dir(&self) -> &Path {
+        match self {
+            CliWorkDirGuard::StagedImage(img) => img.dir(),
+            CliWorkDirGuard::EmptyDir(dir) => dir.path(),
+            CliWorkDirGuard::Borrowed(path) => path.as_path(),
+        }
+    }
+}
+
+/// Allocates or validates an isolated `0700` working directory under `~/.exiletome/tmp/` for a
+/// spawned AI CLI so it can never inherit `$HOME` or another workspace directory.
+fn prepare_cli_workdir(
+    image_path: Option<&Path>,
+) -> Result<(Option<PathBuf>, CliWorkDirGuard), AiError> {
+    if let Some(img) = image_path {
+        let (effective_img, private_dir, staged) = prepare_cli_vision_image(img)?;
+        let guard = match staged {
+            Some(s) => CliWorkDirGuard::StagedImage(s),
+            None => CliWorkDirGuard::Borrowed(private_dir),
+        };
+        Ok((Some(effective_img), guard))
+    } else {
+        let scratch = PrivateTempDir::create("cli")?;
+        Ok((None, CliWorkDirGuard::EmptyDir(scratch)))
+    }
+}
+
+pub(crate) fn is_batch_script(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
+/// Collapses `\r` and `\n` into single spaces so CLI flag arguments never trigger Windows
+/// Rust CVE-2024-24576 `InvalidInput` rejections when spawning `.cmd`/`.bat` wrappers.
+pub(crate) fn collapse_cli_arg_single_line(input: &str) -> String {
+    input
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn absolutize_exe_path(exe: &Path) -> PathBuf {
+    if exe.is_absolute() {
+        exe.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(exe)
+    } else {
+        exe.to_path_buf()
+    }
+}
+
+fn join_windows_rel_path(base: &Path, rel: &str) -> PathBuf {
+    let mut path = base.to_path_buf();
+    for segment in rel.split(['\\', '/']).filter(|s| !s.is_empty()) {
+        path.push(segment);
+    }
+    path
+}
+
+fn strip_dp0_prefix(raw: &str) -> Option<&str> {
+    let lower = raw.to_ascii_lowercase();
+    for prefix in ["%dp0%\\", "%dp0%/", "%~dp0\\", "%~dp0/", "%dp0%", "%~dp0"] {
+        if lower.starts_with(prefix) {
+            return Some(&raw[prefix.len()..]);
+        }
+    }
+    None
+}
+
+fn is_standard_npm_shim_set_line(trimmed_line: &str) -> bool {
+    let upper = trimmed_line.to_ascii_uppercase();
+    let Some(rest) = upper
+        .strip_prefix("SET ")
+        .or_else(|| upper.strip_prefix("@SET "))
+    else {
+        return true;
+    };
+    let rest = rest.trim_start().trim_start_matches('"');
+    rest.starts_with("DP0=") || rest.starts_with("_PROG=") || rest.starts_with("PATHEXT=")
+}
+
+/// Attempts to unwrap a standard npm/pnpm `.cmd` node shim (e.g. `claude.cmd`, `codex.cmd`)
+/// into `(node_exe, entrypoint_js)` so Rust spawns `node` directly instead of routing through
+/// `cmd.exe` (avoiding Windows CVE-2024-24576 batch-arg restrictions and 8191-char cmd limits).
+pub(crate) fn resolve_npm_cmd_shim(shim_path: &Path) -> Option<(PathBuf, PathBuf)> {
+    if !is_batch_script(shim_path) {
+        return None;
+    }
+    let meta = std::fs::metadata(shim_path).ok()?;
+    if !meta.is_file() || meta.len() > 16 * 1024 {
+        return None;
+    }
+    let content = std::fs::read_to_string(shim_path).ok()?;
+    let shim_dir = shim_path.parent()?;
+
+    // Bail out if the batch script sets any custom environment variables beyond npm shim boilerplate
+    for line in content.lines() {
+        if !is_standard_npm_shim_set_line(line.trim()) {
+            return None;
+        }
+    }
+
+    let mut script_path: Option<PathBuf> = None;
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        let Some(before_args) = trimmed.strip_suffix("%*") else {
+            continue;
+        };
+        let before_args = before_args.trim_end();
+        let Some(without_end_quote) = before_args.strip_suffix('"') else {
+            continue;
+        };
+        let Some(open_quote_idx) = without_end_quote.rfind('"') else {
+            continue;
+        };
+        let quoted_target = &without_end_quote[open_quote_idx + 1..];
+        let Some(rel_script) = strip_dp0_prefix(quoted_target) else {
+            continue;
+        };
+        let target_lower = rel_script.to_ascii_lowercase();
+        if !(target_lower.ends_with(".js")
+            || target_lower.ends_with(".mjs")
+            || target_lower.ends_with(".cjs"))
+        {
+            continue;
+        }
+
+        let prefix_part = without_end_quote[..open_quote_idx].trim_end();
+        let runner_token = prefix_part
+            .rsplit(|c: char| c.is_whitespace() || c == '&' || c == '|')
+            .next()
+            .unwrap_or("")
+            .trim_matches('"')
+            .to_ascii_lowercase();
+        let is_node_runner = runner_token == "%_prog%"
+            || runner_token == "node"
+            || runner_token == "node.exe"
+            || runner_token.ends_with("\\node.exe")
+            || runner_token.ends_with("/node.exe");
+        if !is_node_runner {
+            continue;
+        }
+
+        let candidate = join_windows_rel_path(shim_dir, rel_script);
+        if candidate.is_file() {
+            script_path = Some(candidate);
+            break;
+        }
+    }
+
+    let script = script_path?;
+    let sibling_node = if cfg!(windows) {
+        shim_dir.join("node.exe")
+    } else {
+        shim_dir.join("node")
+    };
+    let node_exe = if is_executable_file(&sibling_node) {
+        sibling_node
+    } else {
+        find_executable("node")?
+    };
+    if is_batch_script(&node_exe) {
+        return None;
+    }
+    Some((node_exe, script))
+}
+
+/// Builds a `tokio::process::Command` for a CLI executable, absolutizing relative paths before
+/// `current_dir` is changed and unwrapping standard npm `.cmd` shims to `node <script.js>` when
+/// available. Returns `(command, is_batch_script)`.
+fn build_cli_command(exe: &Path) -> (Command, bool) {
+    let abs_exe = absolutize_exe_path(exe);
+    if let Some((node_exe, script_path)) = resolve_npm_cmd_shim(&abs_exe) {
+        let mut cmd = Command::new(node_exe);
+        cmd.arg(script_path);
+        return (cmd, false);
+    }
+    let batch = is_batch_script(&abs_exe);
+    (Command::new(abs_exe), batch)
+}
+
+async fn run_cli_command(
+    mut cmd: Command,
+    stdin_payload: Option<&str>,
+    provider: &str,
+    timeout_secs: u64,
+) -> Result<std::process::Output, AiError> {
+    cmd.kill_on_drop(true);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    if stdin_payload.is_some() {
+        cmd.stdin(std::process::Stdio::piped());
+    } else {
+        cmd.stdin(std::process::Stdio::null());
+    }
+
+    let mut child = cmd.spawn()?;
+    let payload = stdin_payload.map(str::to_owned);
+    let stdin_opt = child.stdin.take();
+
+    let fut = async move {
+        let write_fut = async move {
+            if let (Some(mut stdin), Some(text)) = (stdin_opt, payload) {
+                use tokio::io::AsyncWriteExt;
+                if let Err(e) = stdin.write_all(text.as_bytes()).await {
+                    if e.kind() != std::io::ErrorKind::BrokenPipe {
+                        return Err(e);
+                    }
+                }
+                let _ = stdin.shutdown().await;
+            }
+            Ok::<(), std::io::Error>(())
+        };
+        let output_fut = child.wait_with_output();
+        let (write_res, output_res) = tokio::join!(write_fut, output_fut);
+        let output = output_res?;
+        if output.status.success() {
+            write_res?;
+        }
+        Ok::<std::process::Output, std::io::Error>(output)
+    };
+
+    tokio::time::timeout(Duration::from_secs(timeout_secs), fut)
+        .await
+        .map_err(|_| AiError::TimedOut {
+            provider: provider.to_string(),
+            secs: timeout_secs,
+        })?
+        .map_err(AiError::from)
+}
+
+fn build_api_http_client(timeout_secs: u64) -> Result<reqwest::Client, AiError> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(AiError::from)
+}
+
+async fn run_ai_raw(
+    config: &AiConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+    image_path: Option<&Path>,
+    timeout_secs: u64,
+) -> Result<String, AiError> {
+    validate_model_name(config.model.trim())?;
+    validate_model_name(&config.effective_model())?;
+
+    match config.provider {
+        AiProviderKind::AntigravityCli => {
+            run_antigravity_cli(config, system_prompt, user_prompt, image_path, timeout_secs).await
+        }
+        AiProviderKind::ClaudeCli => {
+            run_claude_cli(config, system_prompt, user_prompt, image_path, timeout_secs).await
+        }
+        AiProviderKind::CodexCli => {
+            run_codex_cli(config, system_prompt, user_prompt, image_path, timeout_secs).await
+        }
+        AiProviderKind::GeminiApi => {
+            run_gemini_api(config, system_prompt, user_prompt, image_path, timeout_secs).await
+        }
+        AiProviderKind::AnthropicApi => {
+            run_anthropic_api(config, system_prompt, user_prompt, image_path, timeout_secs).await
+        }
+        AiProviderKind::OpenAiApi => {
+            run_openai_api(config, system_prompt, user_prompt, image_path, timeout_secs).await
+        }
+    }
+}
+
+async fn run_antigravity_cli(
+    config: &AiConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+    image_path: Option<&Path>,
+    timeout_secs: u64,
+) -> Result<String, AiError> {
+    let exe = config
+        .resolve_cli_path(AiProviderKind::AntigravityCli)
+        .ok_or_else(|| AiError::CliNotFound {
+            binary: "agy".to_string(),
+        })?;
+    run_antigravity_cli_with_exe(
+        &exe,
+        config.model.trim(),
+        system_prompt,
+        user_prompt,
+        image_path,
+        timeout_secs,
+    )
+    .await
+}
+
+pub(crate) async fn run_antigravity_cli_with_exe(
+    exe: &Path,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    image_path: Option<&Path>,
+    timeout_secs: u64,
+) -> Result<String, AiError> {
+    let (vision_img, work_dir_guard) = prepare_cli_workdir(image_path)?;
+    let work_dir = work_dir_guard.dir();
+    let mut prompt = format!("{system_prompt}\n\n{user_prompt}");
+    let (mut cmd, is_batch_script) = build_cli_command(exe);
+    cmd.current_dir(work_dir);
+    cmd.args([
+        "--output-format",
+        "json",
+        "--disable-slash-commands",
+        "--no-server",
+        "--print-timeout",
+        &format!("{timeout_secs}s"),
+    ]);
+
+    if let Some(effective_img) = vision_img {
+        cmd.arg("--add-dir").arg(work_dir);
+        prompt.push_str(&format!(
+            "\n\nInspect the Path of Exile 2 screenshot image file at: {}",
+            effective_img.display()
+        ));
+    }
+
+    if !model.is_empty() {
+        cmd.arg("--model").arg(model);
+    }
+    let cli_prompt = if is_batch_script {
+        collapse_cli_arg_single_line(&prompt)
+    } else {
+        prompt
+    };
+    cmd.arg("-p").arg(cli_prompt);
+
+    let output = run_cli_command(cmd, None, "Antigravity CLI", timeout_secs + 5).await?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+    // Parse agy JSON envelope: {"status":"DONE"|"ERROR","response":"...","error":"..."}
+    if let Ok(env) = extract_json_object(&stdout) {
+        let status = env.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if status.eq_ignore_ascii_case("ERROR") {
+            let err_msg = env
+                .get("error")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Antigravity CLI returned an error");
+            return Err(AiError::CliFailed {
+                provider: "Antigravity CLI".to_string(),
+                detail: err_msg.to_string(),
+            });
+        }
+        if let Some(resp) = env.get("response").and_then(|v| v.as_str()) {
+            if !resp.trim().is_empty() {
+                return Ok(resp.to_string());
+            }
+        }
+    }
+
+    if !output.status.success() {
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim().to_string()
+        } else {
+            stdout.trim().to_string()
+        };
+        return Err(AiError::CliFailed {
+            provider: "Antigravity CLI".to_string(),
+            detail: if detail.is_empty() {
+                format!("Exit code {:?}", output.status.code())
+            } else {
+                detail
+            },
+        });
+    }
+
+    Ok(stdout)
+}
+
+async fn run_claude_cli(
+    config: &AiConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+    image_path: Option<&Path>,
+    timeout_secs: u64,
+) -> Result<String, AiError> {
+    let exe = config
+        .resolve_cli_path(AiProviderKind::ClaudeCli)
+        .ok_or_else(|| AiError::CliNotFound {
+            binary: "claude".to_string(),
+        })?;
+    run_claude_cli_with_exe(
+        &exe,
+        config.model.trim(),
+        system_prompt,
+        user_prompt,
+        image_path,
+        timeout_secs,
+    )
+    .await
+}
+
+pub(crate) async fn run_claude_cli_with_exe(
+    exe: &Path,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    image_path: Option<&Path>,
+    timeout_secs: u64,
+) -> Result<String, AiError> {
+    let (vision_img, work_dir_guard) = prepare_cli_workdir(image_path)?;
+    let work_dir = work_dir_guard.dir();
+    let mut prompt = user_prompt.to_string();
+    let single_line_system = collapse_cli_arg_single_line(system_prompt);
+    let (mut cmd, _is_batch_script) = build_cli_command(exe);
+    cmd.current_dir(work_dir);
+    cmd.args([
+        "-p",
+        "--output-format",
+        "json",
+        "--system-prompt",
+        &single_line_system,
+    ]);
+
+    if let Some(effective_img) = vision_img {
+        cmd.args(["--tools", "Read", "--allowedTools", "Read"]);
+        cmd.arg("--add-dir").arg(work_dir);
+        prompt.push_str(&format!(
+            "\n\nInspect the Path of Exile 2 screenshot image file at: {}",
+            effective_img.display()
+        ));
+    } else {
+        cmd.args(["--tools", ""]);
+    }
+
+    if !model.is_empty() {
+        cmd.arg("--model").arg(model);
+    }
+
+    let output = run_cli_command(cmd, Some(&prompt), "Claude Code CLI", timeout_secs).await?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+    if let Ok(env) = extract_json_object(&stdout) {
+        let is_err = env
+            .get("is_error")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if let Some(res) = env.get("result").and_then(|v| v.as_str()) {
+            if is_err {
+                return Err(AiError::CliFailed {
+                    provider: "Claude Code CLI".to_string(),
+                    detail: res.to_string(),
+                });
+            }
+            return Ok(res.to_string());
+        }
+    }
+
+    if !output.status.success() {
+        return Err(AiError::CliFailed {
+            provider: "Claude Code CLI".to_string(),
+            detail: if !stderr.trim().is_empty() {
+                stderr.trim().to_string()
+            } else {
+                stdout.trim().to_string()
+            },
+        });
+    }
+    Ok(stdout)
+}
+
+async fn run_codex_cli(
+    config: &AiConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+    image_path: Option<&Path>,
+    timeout_secs: u64,
+) -> Result<String, AiError> {
+    let exe = config
+        .resolve_cli_path(AiProviderKind::CodexCli)
+        .ok_or_else(|| AiError::CliNotFound {
+            binary: "codex".to_string(),
+        })?;
+    run_codex_cli_with_exe(
+        &exe,
+        config.model.trim(),
+        system_prompt,
+        user_prompt,
+        image_path,
+        timeout_secs,
+    )
+    .await
+}
+
+pub(crate) async fn run_codex_cli_with_exe(
+    exe: &Path,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    image_path: Option<&Path>,
+    timeout_secs: u64,
+) -> Result<String, AiError> {
+    let (vision_img, work_dir_guard) = prepare_cli_workdir(image_path)?;
+    let combined = format!("{system_prompt}\n\n{user_prompt}");
+    let (mut cmd, _is_batch_script) = build_cli_command(exe);
+    cmd.current_dir(work_dir_guard.dir());
+    cmd.args(["exec", "--skip-git-repo-check", "--sandbox", "read-only"]);
+
+    if !model.is_empty() {
+        cmd.arg("-m").arg(model);
+    }
+    if let Some(effective_img) = vision_img {
+        cmd.arg("-i").arg(&effective_img);
+    }
+    cmd.arg("-");
+
+    let output = run_cli_command(cmd, Some(&combined), "Codex CLI", timeout_secs).await?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    if !output.status.success() {
+        return Err(AiError::CliFailed {
+            provider: "Codex CLI".to_string(),
+            detail: if !stderr.trim().is_empty() {
+                stderr.trim().to_string()
+            } else {
+                stdout.trim().to_string()
+            },
+        });
+    }
+    Ok(stdout)
+}
+
+async fn run_gemini_api(
+    config: &AiConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+    image_path: Option<&Path>,
+    timeout_secs: u64,
+) -> Result<String, AiError> {
+    let key = config.gemini_api_key.trim();
+    if key.is_empty() {
+        return Err(AiError::MissingApiKey {
+            provider: "Gemini".to_string(),
+        });
+    }
+    let model = config.effective_model();
+    let url =
+        format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
+
+    let mut parts = vec![serde_json::json!({ "text": user_prompt })];
+    if let Some(img) = image_path {
+        let (bytes, mime) = validate_vision_image(img)?;
+        parts.push(serde_json::json!({
+            "inline_data": {
+                "mime_type": mime,
+                "data": STANDARD.encode(bytes),
+            }
+        }));
+    }
+
+    let body = serde_json::json!({
+        "system_instruction": { "parts": [{ "text": system_prompt }] },
+        "contents": [{ "role": "user", "parts": parts }],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "temperature": 0.2,
+        }
+    });
+
+    let client = build_api_http_client(timeout_secs)?;
+    let resp = client
+        .post(&url)
+        .header("x-goog-api-key", key)
+        .json(&body)
+        .send()
+        .await?;
+
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(AiError::HttpApi { status, body: text });
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| AiError::InvalidResponse(e.to_string()))?;
+    parsed["candidates"][0]["content"]["parts"][0]["text"]
+        .as_str()
+        .map(ToString::to_string)
+        .ok_or_else(|| {
+            AiError::InvalidResponse("Gemini response missing text candidate".to_string())
+        })
+}
+
+async fn run_anthropic_api(
+    config: &AiConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+    image_path: Option<&Path>,
+    timeout_secs: u64,
+) -> Result<String, AiError> {
+    let key = config.anthropic_api_key.trim();
+    if key.is_empty() {
+        return Err(AiError::MissingApiKey {
+            provider: "Anthropic Claude".to_string(),
+        });
+    }
+    let model = config.effective_model();
+    let mut content = vec![serde_json::json!({ "type": "text", "text": user_prompt })];
+    if let Some(img) = image_path {
+        let (bytes, mime) = validate_vision_image(img)?;
+        content.push(serde_json::json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": mime,
+                "data": STANDARD.encode(bytes),
+            }
+        }));
+    }
+
+    let body = serde_json::json!({
+        "model": model,
+        "max_tokens": 2048,
+        "system": system_prompt,
+        "messages": [{ "role": "user", "content": content }],
+    });
+
+    let client = build_api_http_client(timeout_secs)?;
+    let resp = client
+        .post("https://api.anthropic.com/v1/messages")
+        .header("x-api-key", key)
+        .header("anthropic-version", "2023-06-01")
+        .json(&body)
+        .send()
+        .await?;
+
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(AiError::HttpApi { status, body: text });
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| AiError::InvalidResponse(e.to_string()))?;
+    parsed["content"][0]["text"]
+        .as_str()
+        .map(ToString::to_string)
+        .ok_or_else(|| {
+            AiError::InvalidResponse("Anthropic response missing text block".to_string())
+        })
+}
+
+async fn run_openai_api(
+    config: &AiConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+    image_path: Option<&Path>,
+    timeout_secs: u64,
+) -> Result<String, AiError> {
+    let key = config.openai_api_key.trim();
+    if key.is_empty() {
+        return Err(AiError::MissingApiKey {
+            provider: "OpenAI".to_string(),
+        });
+    }
+    let model = config.effective_model();
+    let user_content: serde_json::Value = if let Some(img) = image_path {
+        let (bytes, mime) = validate_vision_image(img)?;
+        let data_uri = format!("data:{mime};base64,{}", STANDARD.encode(bytes));
+        serde_json::json!([
+            { "type": "text", "text": user_prompt },
+            { "type": "image_url", "image_url": { "url": data_uri } },
+        ])
+    } else {
+        serde_json::Value::String(user_prompt.to_string())
+    };
+
+    let body = serde_json::json!({
+        "model": model,
+        "response_format": { "type": "json_object" },
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_content },
+        ],
+    });
+
+    let client = build_api_http_client(timeout_secs)?;
+    let resp = client
+        .post("https://api.openai.com/v1/chat/completions")
+        .bearer_auth(key)
+        .json(&body)
+        .send()
+        .await?;
+
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(AiError::HttpApi { status, body: text });
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| AiError::InvalidResponse(e.to_string()))?;
+    parsed["choices"][0]["message"]["content"]
+        .as_str()
+        .map(ToString::to_string)
+        .ok_or_else(|| AiError::InvalidResponse("OpenAI response missing message".to_string()))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiTestResult {
+    pub ok: bool,
+    pub provider: String,
+    pub latency_ms: u64,
+    pub message: String,
+}
+
+/// Runs a tiny live probe against the currently selected AI provider.
+pub async fn test_ai_connection(config: &AiConfig) -> Result<AiTestResult, AiError> {
+    let start = Instant::now();
+    let raw = run_ai_raw(
+        config,
+        "Return strictly valid JSON: {\"ok\": true, \"message\": \"Ready\"}.",
+        "Ping ExileTome AI connection check.",
+        None,
+        AI_TEST_TIMEOUT_SECS,
+    )
+    .await?;
+    let val = extract_json_object(&raw)?;
+    let msg = val
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Connected")
+        .to_string();
+
+    Ok(AiTestResult {
+        ok: true,
+        provider: config.provider.display_name().to_string(),
+        latency_ms: start.elapsed().as_millis() as u64,
+        message: msg,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StrategistReply {
+    pub reply: String,
+    #[serde(default)]
+    pub suggested_paths: Vec<BuildPathOption>,
+    #[serde(default)]
+    pub ledger_patch: Option<LedgerPatch>,
+    #[serde(default)]
+    pub ready_to_lock: bool,
+}
+
+/// Runs a strategic build coaching / onboarding turn using the character's live state + Ledger.
+pub async fn run_strategist_chat(
+    config: &AiConfig,
+    snapshot: &LiveCharacterSnapshot,
+    ledger: &CharacterLedger,
+    user_message: &str,
+    is_initial_setup: bool,
+) -> Result<StrategistReply, AiError> {
+    let lang_rule = if config.response_language == "pt-BR" {
+        "Respond in crisp, direct Brazilian Portuguese (pt-BR). Always keep canonical PoE 2 node/gem names with PT-BR + EN when helpful."
+    } else {
+        "Respond in crisp, direct English."
+    };
+
+    let system_prompt = format!(
+        r#"You are ExileTome's Path of Exile 2 Build Strategist. {lang_rule}
+You ALWAYS reason from the player's actual live character state (passives, ascendancy, gear, resistances, gems) and persistent Build Ledger.
+Never invent stats the player does not have. Keep prose short, actionable, and honest.
+
+Return ONLY a single valid JSON object matching this exact schema:
+{{
+  "reply": "Direct strategic advice (concise, markdown bullets/bold OK).",
+  "suggested_paths": [
+    {{
+      "id": "slug",
+      "title": "Build path name",
+      "summary": "1-sentence core loop & endgame ceiling",
+      "pros": ["short pro"],
+      "cons": ["short con"]
+    }}
+  ],
+  "ready_to_lock": true,
+  "ledger_patch": {{
+    "setup_completed": true,
+    "archetype": "Chosen archetype name (or null if undecided)",
+    "goal": "Player's stated goal (or null)",
+    "strategy_summary": "3-sentence durable memory note for future sessions",
+    "passive_roadmap": [
+      {{
+        "id": "short-slug",
+        "name_pt": "Portuguese passive/ascendancy name",
+        "name_en": "English passive/ascendancy name",
+        "kind": "passive or ascendancy",
+        "reason": "Short reason why next",
+        "priority": 1,
+        "completed": false
+      }}
+    ],
+    "slot_priorities": [
+      {{
+        "slot": "Weapon1",
+        "target_mods": ["+2/+3 Physical Spell Skills", "Spell Damage", "Cast Speed"],
+        "urgency": "high",
+        "notes": "Short upgrade guidance"
+      }}
+    ],
+    "gem_plan": [
+      {{
+        "active_gem": "Entangle",
+        "supports": ["Accelerated Growth", "Concentrated Area"],
+        "notes": "Primary clear & boss weave"
+      }}
+    ],
+    "new_decision": "1-sentence log of what was decided this turn (or null)"
+  }}
+}}
+
+Rules:
+- If `is_initial_setup` is true and no build path is locked yet, diagnose the player's exact current build, propose 2-3 viable build paths in `suggested_paths`, and ask which path/goal they want (set `setup_completed: false` until they confirm).
+- Once the player confirms a path or asks to lock/update the plan, populate `passive_roadmap` (next 5-8 unallocated passives/ascendancies in exact order), `slot_priorities` (top 4-6 weakest slots), `gem_plan`, `strategy_summary`, and set `setup_completed: true`.
+- Omit or set null on any `ledger_patch` fields that should stay unchanged."#
+    );
+
+    let ctx = build_ai_context_json(snapshot, ledger);
+    let recent_chat: Vec<serde_json::Value> = ledger
+        .chat_history
+        .iter()
+        .rev()
+        .take(8)
+        .rev()
+        .map(|m| serde_json::json!({ "role": m.role, "content": m.content }))
+        .collect();
+
+    let user_prompt = serde_json::json!({
+        "is_initial_setup": is_initial_setup,
+        "live_context": ctx,
+        "recent_chat": recent_chat,
+        "user_message": user_message,
+    })
+    .to_string();
+
+    let raw = run_ai_raw(
+        config,
+        &system_prompt,
+        &user_prompt,
+        None,
+        AI_TURN_TIMEOUT_SECS,
+    )
+    .await?;
+    let val = extract_json_object(&raw)?;
+    let parsed: StrategistReply = serde_json::from_value(val)
+        .map_err(|e| AiError::InvalidResponse(format!("Strategist JSON shape mismatch: {e}")))?;
+    Ok(parsed)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DropEvalAiPayload {
+    verdict: DropVerdict,
+    score: u8,
+    headline: String,
+    #[serde(default)]
+    comparison: Vec<String>,
+    reasoning: String,
+    #[serde(default)]
+    ledger_patch: Option<LedgerPatch>,
+}
+
+/// Evaluates ANY captured PoE 2 item (equipment, gem, waystone, rune, currency, relic)
+/// strategically against the player's current equipped slot, resistance gaps, and Build Ledger.
+pub async fn run_ai_evaluate_drop(
+    config: &AiConfig,
+    snapshot: &LiveCharacterSnapshot,
+    ledger: &CharacterLedger,
+    candidate: &CapturedStashItem,
+) -> Result<(EvaluatedDrop, Option<LedgerPatch>), AiError> {
+    let lang_rule = if config.response_language == "pt-BR" {
+        "Write headline, comparison bullets, and reasoning in concise Brazilian Portuguese (pt-BR)."
+    } else {
+        "Write headline, comparison bullets, and reasoning in concise English."
+    };
+
+    let current_slot_item = if candidate.slot != GearSlot::Unknown {
+        snapshot.equipped_items.get(candidate.slot.as_key())
+    } else {
+        None
+    };
+
+    let system_prompt = format!(
+        r#"You are ExileTome's strategic Path of Exile 2 item evaluator. {lang_rule}
+Compare the candidate drop/stash item against:
+1. The player's chosen build archetype & Ledger priorities.
+2. The currently equipped item in the matching slot (if equipment).
+3. Current resistance/life/level gaps (e.g., flag attack-only mods on spell builds!).
+
+Return ONLY a valid JSON object matching this exact schema:
+{{
+  "verdict": "UPGRADE" | "CRAFT" | "KEEP" | "SELL",
+  "score": 0..100,
+  "headline": "Short 5-9 word verdict headline",
+  "comparison": ["+2 Physical Spells vs +1 equipped", "+24% Lightning Res fixes 0% hole", "Loses 12% Mana Regen"],
+  "reasoning": "2 crisp sentences explaining the exact strategic call.",
+  "ledger_patch": null
+}}"#
+    );
+
+    let ctx = build_ai_context_json(snapshot, ledger);
+    let user_prompt = serde_json::json!({
+        "live_context": ctx,
+        "currently_equipped_in_slot": current_slot_item,
+        "candidate_item": {
+            "category": candidate.category,
+            "slot": candidate.slot,
+            "item_class": candidate.item_class,
+            "rarity": candidate.rarity,
+            "name": candidate.name,
+            "base_type": candidate.base_type,
+            "item_level": candidate.item_level,
+            "quality": candidate.quality,
+            "sockets": candidate.sockets,
+            "requirements": candidate.requirements,
+            "implicits": candidate.implicits,
+            "explicits": candidate.explicits,
+            "runes": candidate.runes_and_enchants,
+        }
+    })
+    .to_string();
+
+    let raw = run_ai_raw(
+        config,
+        &system_prompt,
+        &user_prompt,
+        None,
+        AI_TURN_TIMEOUT_SECS,
+    )
+    .await?;
+    let val = extract_json_object(&raw)?;
+    let payload: DropEvalAiPayload = serde_json::from_value(val)
+        .map_err(|e| AiError::InvalidResponse(format!("Drop evaluation JSON mismatch: {e}")))?;
+
+    let eval = EvaluatedDrop {
+        id: format!("eval-{:08x}", rand::random::<u32>()),
+        item: candidate.clone(),
+        verdict: payload.verdict,
+        score: payload.score.min(100),
+        headline: payload.headline,
+        comparison: payload.comparison,
+        reasoning: payload.reasoning,
+        equipped_item_name: current_slot_item.map(|it| it.name.clone()),
+        evaluated_by: config.provider.display_name().to_string(),
+        evaluated_at: Utc::now(),
+    };
+
+    Ok((eval, payload.ledger_patch))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct VisionScanAiPayload {
+    #[serde(default)]
+    item_detected: bool,
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    slot: String,
+    #[serde(default)]
+    item_class: String,
+    #[serde(default)]
+    rarity: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    base_type: String,
+    #[serde(default)]
+    item_level: Option<u32>,
+    #[serde(default)]
+    implicits: Vec<String>,
+    #[serde(default)]
+    explicits: Vec<String>,
+    #[serde(default)]
+    runes: Vec<String>,
+    verdict: DropVerdict,
+    score: u8,
+    headline: String,
+    #[serde(default)]
+    comparison: Vec<String>,
+    reasoning: String,
+}
+
+/// Controller / Couch / Sunshine Screen Vision Scan:
+/// Reads a passive screenshot of a hovered PoE 2 item or gem tooltip and evaluates it
+/// against the player's current build + Ledger in a SINGLE multimodal AI call.
+pub async fn run_ai_vision_scan(
+    config: &AiConfig,
+    snapshot: &LiveCharacterSnapshot,
+    ledger: &CharacterLedger,
+    image_path: &Path,
+) -> Result<EvaluatedDrop, AiError> {
+    let lang_rule = if config.response_language == "pt-BR" {
+        "Write headline, comparison bullets, and reasoning in concise Brazilian Portuguese (pt-BR)."
+    } else {
+        "Write headline, comparison bullets, and reasoning in concise English."
+    };
+
+    let system_prompt = format!(
+        r#"You are ExileTome's multimodal Path of Exile 2 Vision Strategist. {lang_rule}
+Look at the attached Path of Exile 2 screenshot, read the hovered item or gem tooltip accurately, and evaluate it against the player's live character & Build Ledger.
+
+Return ONLY a valid JSON object matching this exact schema:
+{{
+  "item_detected": true,
+  "category": "equipment" | "gem" | "currency" | "waystone" | "rune" | "relic" | "other",
+  "slot": "Weapon1" | "Offhand1" | "Helmet" | "BodyArmour" | "Gloves" | "Boots" | "Amulet" | "Ring1" | "Ring2" | "Belt" | "LifeFlask" | "ManaFlask" | "Charm" | "Jewel" | "Unknown",
+  "item_class": "Visible class or empty string",
+  "rarity": "Normal" | "Magic" | "Rare" | "Unique" | "Gem" | "Currency" | "Unknown",
+  "name": "Exact item or gem name on tooltip",
+  "base_type": "Base type if shown",
+  "item_level": 30,
+  "implicits": [],
+  "explicits": ["Visible mod lines"],
+  "runes": [],
+  "verdict": "UPGRADE" | "CRAFT" | "KEEP" | "SELL",
+  "score": 0..100,
+  "headline": "Short 5-9 word verdict",
+  "comparison": ["Delta vs current equipped slot"],
+  "reasoning": "2 crisp sentences explaining why."
+}}
+If no PoE 2 tooltip is visible in the screenshot, set `item_detected: false`, `verdict: "KEEP"`, `score: 0`, and explain briefly in `headline`."#
+    );
+
+    let ctx = build_ai_context_json(snapshot, ledger);
+    let user_prompt = serde_json::json!({
+        "live_context": ctx,
+        "task": "Extract the visible PoE 2 hovered item/gem tooltip from the screenshot and evaluate it for this build."
+    })
+    .to_string();
+
+    let raw = run_ai_raw(
+        config,
+        &system_prompt,
+        &user_prompt,
+        Some(image_path),
+        AI_TURN_TIMEOUT_SECS,
+    )
+    .await?;
+    let val = extract_json_object(&raw)?;
+    let parsed: VisionScanAiPayload = serde_json::from_value(val)
+        .map_err(|e| AiError::InvalidResponse(format!("Vision scan JSON mismatch: {e}")))?;
+
+    if !parsed.item_detected || parsed.name.trim().is_empty() {
+        return Err(AiError::InvalidResponse(
+            if parsed.headline.trim().is_empty() {
+                "No Path of Exile 2 item tooltip detected in screenshot.".to_string()
+            } else {
+                parsed.headline
+            },
+        ));
+    }
+
+    let slot = GearSlot::from_key(&parsed.slot);
+    let rarity = match parsed.rarity.trim().to_lowercase().as_str() {
+        "normal" => ItemRarity::Normal,
+        "magic" => ItemRarity::Magic,
+        "rare" => ItemRarity::Rare,
+        "unique" => ItemRarity::Unique,
+        "gem" => ItemRarity::Gem,
+        "currency" => ItemRarity::Currency,
+        _ => ItemRarity::Unknown,
+    };
+
+    let category = if parsed.category.trim().is_empty() {
+        if slot != GearSlot::Unknown {
+            "equipment".to_string()
+        } else {
+            "other".to_string()
+        }
+    } else {
+        parsed.category.trim().to_lowercase()
+    };
+
+    let item = CapturedStashItem {
+        id: format!("vision-{:08x}", rand::random::<u32>()),
+        category,
+        slot: slot.clone(),
+        item_class: parsed.item_class,
+        rarity,
+        name: parsed.name.trim().to_string(),
+        base_type: if parsed.base_type.trim().is_empty() {
+            parsed.name.trim().to_string()
+        } else {
+            parsed.base_type.trim().to_string()
+        },
+        item_level: parsed.item_level,
+        quality: None,
+        sockets: None,
+        requirements: Vec::new(),
+        implicits: parsed.implicits,
+        explicits: parsed.explicits,
+        runes_and_enchants: parsed.runes,
+        raw_text: None,
+        source: DataSource::ScreenVision,
+        captured_at: Utc::now(),
+    };
+
+    let equipped_name = if slot != GearSlot::Unknown {
+        snapshot
+            .equipped_items
+            .get(slot.as_key())
+            .map(|it| it.name.clone())
+    } else {
+        None
+    };
+
+    Ok(EvaluatedDrop {
+        id: format!("eval-{:08x}", rand::random::<u32>()),
+        item,
+        verdict: parsed.verdict,
+        score: parsed.score.min(100),
+        headline: parsed.headline,
+        comparison: parsed.comparison,
+        reasoning: parsed.reasoning,
+        equipped_item_name: equipped_name,
+        evaluated_by: format!("{} (Vision)", config.provider.display_name()),
+        evaluated_at: Utc::now(),
+    })
+}

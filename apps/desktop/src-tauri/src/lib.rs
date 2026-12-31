@@ -1,16 +1,21 @@
 use chrono::Utc;
 use exiletome_core::api::{serve_local_api, CoreEvent, CoreState, DEFAULT_API_PORT};
 use exiletome_core::clipboard::{
-    is_equippable_item, is_poe_clipboard_item, parse_poe2_clipboard_item,
+    is_poe_clipboard_item, parse_poe2_clipboard_any, ParsedClipboardEntry,
 };
 use exiletome_core::discovery::discover_poe2_paths;
-use exiletome_core::models::{DataSource, GearSlot, LiveCharacterSnapshot, RuntimeStatus};
-use exiletome_core::store::load_snapshot;
+use exiletome_core::ledger::{CharacterLedger, EvaluatedDrop};
+use exiletome_core::models::{
+    CaptureMode, CapturedStashItem, DataSource, GearSlot, ItemRarity, LiveCharacterSnapshot,
+    RuntimeStatus,
+};
+use exiletome_core::store::{load_snapshot, PrivateTempImage};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc as std_mpsc, Arc};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 enum ClipboardCommand {
@@ -26,6 +31,15 @@ enum ClipboardCommand {
 struct DesktopState {
     core: Arc<CoreState>,
     clipboard_tx: std_mpsc::Sender<ClipboardCommand>,
+    scan_in_flight: Arc<AtomicBool>,
+}
+
+struct ScanInFlightGuard(Arc<AtomicBool>);
+
+impl Drop for ScanInFlightGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// Dedicated OS thread holding a single persistent `arboard::Clipboard` instance so that:
@@ -66,7 +80,6 @@ fn set_clipboard_persistent(
             return Ok(());
         }
     }
-    // Display connection may have reset; recreate persistent handle once
     let mut fresh = arboard::Clipboard::new().map_err(|e| e.to_string())?;
     fresh.set_text(text).map_err(|e| e.to_string())?;
     *clipboard = Some(fresh);
@@ -87,6 +100,236 @@ fn get_clipboard_persistent(clipboard: &mut Option<arboard::Clipboard>) -> Optio
     }
 }
 
+async fn run_capture_command(bin: &str, args: &[String]) -> bool {
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    matches!(
+        tokio::time::timeout(Duration::from_secs(10), cmd.status()).await,
+        Ok(Ok(status)) if status.success()
+    )
+}
+
+/// Captures a single passive screenshot to a private RAII temporary PNG file under
+/// `~/.exiletome/tmp/` (`0700` dir, `0600` file on Unix; 100% read-only, zero game hooks).
+async fn capture_passive_screen_png() -> Result<PrivateTempImage, String> {
+    let tmp_guard = PrivateTempImage::allocate_path("png")
+        .map_err(|e| format!("Failed creating private temp screenshot directory: {e}"))?;
+    let tmp = tmp_guard.path();
+
+    #[cfg(target_os = "linux")]
+    {
+        // 1. Try Wayland/XDG native tools in order: grim -> spectacle -> gnome-screenshot -> scrot -> ImageMagick import
+        let attempts: Vec<(&str, Vec<String>)> = vec![
+            ("grim", vec![tmp.to_string_lossy().to_string()]),
+            (
+                "spectacle",
+                vec![
+                    "-b".into(),
+                    "-n".into(),
+                    "-o".into(),
+                    tmp.to_string_lossy().to_string(),
+                ],
+            ),
+            (
+                "gnome-screenshot",
+                vec!["-f".into(), tmp.to_string_lossy().to_string()],
+            ),
+            ("scrot", vec![tmp.to_string_lossy().to_string()]),
+            (
+                "import",
+                vec![
+                    "-window".into(),
+                    "root".into(),
+                    tmp.to_string_lossy().to_string(),
+                ],
+            ),
+        ];
+
+        for (bin, args) in attempts {
+            let ok = run_capture_command(bin, &args).await;
+            if ok
+                && tmp.is_file()
+                && std::fs::metadata(tmp)
+                    .map(|m| m.len() > 256)
+                    .unwrap_or(false)
+            {
+                tmp_guard.enforce_file_permissions();
+                return Ok(tmp_guard);
+            }
+            let _ = std::fs::remove_file(tmp);
+        }
+
+        // 2. Fallback: GNOME Shell D-Bus Screenshot API (works on GNOME Wayland when enabled)
+        let dbus_args: Vec<String> = vec![
+            "call".into(),
+            "--session".into(),
+            "--dest".into(),
+            "org.gnome.Shell.Screenshot".into(),
+            "--object-path".into(),
+            "/org/gnome/Shell/Screenshot".into(),
+            "--method".into(),
+            "org.gnome.Shell.Screenshot.Screenshot".into(),
+            "false".into(),
+            "false".into(),
+            tmp.to_string_lossy().to_string(),
+        ];
+        let dbus_ok = run_capture_command("gdbus", &dbus_args).await;
+        if dbus_ok
+            && tmp.is_file()
+            && std::fs::metadata(tmp)
+                .map(|m| m.len() > 256)
+                .unwrap_or(false)
+        {
+            tmp_guard.enforce_file_permissions();
+            return Ok(tmp_guard);
+        }
+        let _ = std::fs::remove_file(tmp);
+
+        Err(
+            "Passive screen capture is unavailable in this Wayland session (install gnome-screenshot/grim or paste a screenshot with Ctrl+V)."
+                .to_string(),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let args = vec!["-x".into(), tmp.to_string_lossy().to_string()];
+        let ok = run_capture_command("screencapture", &args).await;
+        if ok && tmp.is_file() {
+            tmp_guard.enforce_file_permissions();
+            return Ok(tmp_guard);
+        }
+        let _ = std::fs::remove_file(tmp);
+        Err("macOS screencapture failed (grant Screen Recording permission to ExileTome).".into())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        const PS_CAPTURE_SCRIPT: &str =
+            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+             $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; \
+             $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; \
+             $g = [System.Drawing.Graphics]::FromImage($bmp); \
+             $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size); \
+             $bmp.Save($env:EXILETOME_CAPTURE_PATH, [System.Drawing.Imaging.ImageFormat]::Png); \
+             $g.Dispose(); $bmp.Dispose();";
+        let mut cmd = tokio::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-Command", PS_CAPTURE_SCRIPT])
+            .env("EXILETOME_CAPTURE_PATH", tmp)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let ok = matches!(
+            tokio::time::timeout(Duration::from_secs(10), cmd.status()).await,
+            Ok(Ok(status)) if status.success()
+        );
+        if ok && tmp.is_file() {
+            return Ok(tmp_guard);
+        }
+        let _ = std::fs::remove_file(tmp);
+        Err("Windows passive screen capture failed.".into())
+    }
+}
+
+/// Optional subtle OS desktop notification (never steals game focus; reaps child asynchronously).
+fn send_os_notification(summary: &str, body: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let summary = summary.to_string();
+        let body = body.to_string();
+        tauri::async_runtime::spawn(async move {
+            let mut cmd = tokio::process::Command::new("notify-send");
+            cmd.args(["-a", "ExileTome", "-t", "5000", "--", &summary, &body])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
+            let _ = tokio::time::timeout(Duration::from_secs(10), cmd.status()).await;
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (summary, body);
+    }
+}
+
+/// Opens or reconfigures the dedicated secondary Overlay / 2nd-Monitor Dock HUD window.
+async fn open_or_configure_overlay(
+    app: &AppHandle,
+    core: &Arc<CoreState>,
+    mode: &str,
+) -> Result<(), String> {
+    let normalized_mode = if mode == "dock" { "dock" } else { "overlay" };
+    let is_overlay = normalized_mode == "overlay";
+
+    *core.overlay_mode.write().await = normalized_mode.to_string();
+
+    if let Some(existing) = app.get_webview_window("overlay") {
+        let _ = existing.set_always_on_top(is_overlay);
+        let _ = existing.set_decorations(!is_overlay);
+        let _ = existing.show();
+        if !is_overlay {
+            let _ = existing.set_focus();
+        }
+        *core.overlay_open.write().await = true;
+        core.emit_status_updated().await;
+        return Ok(());
+    }
+
+    let (w, h) = if is_overlay {
+        (420.0, 490.0)
+    } else {
+        (430.0, 580.0)
+    };
+
+    let builder = WebviewWindowBuilder::new(
+        app,
+        "overlay",
+        WebviewUrl::App("index.html?view=overlay".into()),
+    )
+    .title("ExileTome HUD")
+    .inner_size(w, h)
+    .min_inner_size(360.0, 320.0)
+    .resizable(true)
+    .decorations(!is_overlay)
+    .always_on_top(is_overlay)
+    .focused(!is_overlay);
+
+    let win = builder.build().map_err(|e| e.to_string())?;
+    let app_on_close = app.clone();
+    let core_on_close = Arc::clone(core);
+    win.on_window_event(move |ev| {
+        if let tauri::WindowEvent::Destroyed = ev {
+            let app_inner = app_on_close.clone();
+            let core_inner = Arc::clone(&core_on_close);
+            tauri::async_runtime::spawn(async move {
+                if app_inner.get_webview_window("overlay").is_none() {
+                    *core_inner.overlay_open.write().await = false;
+                    core_inner.emit_status_updated().await;
+                }
+            });
+        }
+    });
+
+    *core.overlay_open.write().await = true;
+    core.emit_status_updated().await;
+    Ok(())
+}
+
+async fn close_overlay_internal(app: &AppHandle, core: &Arc<CoreState>) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("overlay") {
+        existing.close().map_err(|e| e.to_string())?;
+    }
+    *core.overlay_open.write().await = false;
+    core.emit_status_updated().await;
+    Ok(())
+}
+
 #[tauri::command]
 async fn get_runtime_status(state: State<'_, DesktopState>) -> Result<RuntimeStatus, String> {
     Ok(state.core.runtime_status().await)
@@ -98,6 +341,11 @@ async fn get_snapshot(state: State<'_, DesktopState>) -> Result<LiveCharacterSna
 }
 
 #[tauri::command]
+async fn get_ledger(state: State<'_, DesktopState>) -> Result<CharacterLedger, String> {
+    Ok(state.core.active_ledger().await)
+}
+
+#[tauri::command]
 async fn set_clipboard_watcher(
     enabled: bool,
     state: State<'_, DesktopState>,
@@ -105,6 +353,60 @@ async fn set_clipboard_watcher(
     *state.core.clipboard_watcher_enabled.write().await = enabled;
     state.core.emit_status_updated().await;
     Ok(enabled)
+}
+
+#[tauri::command]
+async fn set_capture_mode(
+    mode: CaptureMode,
+    state: State<'_, DesktopState>,
+) -> Result<CaptureMode, String> {
+    *state.core.capture_mode.write().await = mode;
+    state.core.emit_status_updated().await;
+    Ok(mode)
+}
+
+#[tauri::command]
+async fn open_overlay_window(
+    mode: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<(), String> {
+    open_or_configure_overlay(&app, &state.core, &mode).await
+}
+
+#[tauri::command]
+async fn close_overlay_window(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<(), String> {
+    close_overlay_internal(&app, &state.core).await
+}
+
+#[tauri::command]
+async fn scan_screen_now(state: State<'_, DesktopState>) -> Result<EvaluatedDrop, String> {
+    if state
+        .scan_in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("A screen scan is already in progress.".to_string());
+    }
+    let _scan_guard = ScanInFlightGuard(Arc::clone(&state.scan_in_flight));
+    let png = capture_passive_screen_png().await?;
+    let res = state.core.evaluate_screen_image(png.path()).await;
+    drop(png);
+    match res {
+        Ok((eval, _)) => {
+            if !*state.core.overlay_open.read().await {
+                send_os_notification(
+                    &format!("{:?}: {}", eval.verdict, eval.item.name),
+                    &eval.headline,
+                );
+            }
+            Ok(eval)
+        }
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -137,8 +439,7 @@ async fn copy_text_to_clipboard(
         .map_err(|_| "Clipboard worker dropped reply channel".to_string())?
 }
 
-/// Forwards `CoreState` broadcast events (from HTTP endpoints, OAuth callback, and watchers)
-/// to the Tauri webview so UI status and snapshot stay synchronized in real time.
+/// Forwards `CoreState` broadcast events to ALL Tauri webview windows (main + overlay HUD).
 fn spawn_core_event_bridge(app: AppHandle, core: Arc<CoreState>) {
     let mut rx = core.subscribe_events();
     tauri::async_runtime::spawn(async move {
@@ -150,11 +451,33 @@ fn spawn_core_event_bridge(app: AppHandle, core: Arc<CoreState>) {
                 Ok(CoreEvent::StatusUpdated(status)) => {
                     let _ = app.emit("exiletome://status-updated", &status);
                 }
+                Ok(CoreEvent::LedgerUpdated(ledger)) => {
+                    let _ = app.emit("exiletome://ledger-updated", &ledger);
+                }
+                Ok(CoreEvent::DropEvaluated(eval)) => {
+                    let _ = app.emit("exiletome://drop-evaluated", &eval);
+                }
+                Ok(CoreEvent::LevelUpAlert(alert)) => {
+                    if let Some(ref next_pt) = alert.next_passive_pt {
+                        let title = match alert.level {
+                            Some(lvl) => format!("Level {lvl} — Next Passive"),
+                            None => "New Passive Point!".to_string(),
+                        };
+                        let body = match alert.reason {
+                            Some(ref r) => format!("{next_pt} — {r}"),
+                            None => next_pt.clone(),
+                        };
+                        send_os_notification(&title, &body);
+                    }
+                    let _ = app.emit("exiletome://level-up-alert", &alert);
+                }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     let snap = core.snapshot.read().await.clone();
                     let status = core.runtime_status().await;
+                    let ledger = core.active_ledger().await;
                     let _ = app.emit("exiletome://snapshot-updated", &snap);
                     let _ = app.emit("exiletome://status-updated", &status);
+                    let _ = app.emit("exiletome://ledger-updated", &ledger);
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
@@ -162,7 +485,6 @@ fn spawn_core_event_bridge(app: AppHandle, core: Arc<CoreState>) {
     });
 }
 
-/// Starts the embedded Axum Local API server (`127.0.0.1:48721` by default).
 fn spawn_local_api_server(core: Arc<CoreState>) {
     tauri::async_runtime::spawn(async move {
         let bind_addr = format!("127.0.0.1:{DEFAULT_API_PORT}");
@@ -173,8 +495,6 @@ fn spawn_local_api_server(core: Arc<CoreState>) {
     });
 }
 
-/// Starts a real-time filesystem watcher on Path of Exile 2's `Client.txt` (strictly read-only),
-/// using incremental tailing off the Tokio executor.
 fn spawn_client_log_watcher(core: Arc<CoreState>) {
     tauri::async_runtime::spawn(async move {
         let Some(log_path_str) = core.paths.read().await.client_log_path.clone() else {
@@ -183,7 +503,6 @@ fn spawn_client_log_watcher(core: Arc<CoreState>) {
         };
         let log_path = PathBuf::from(&log_path_str);
 
-        // Perform initial full scan on boot (in spawn_blocking, off-lock)
         if let Err(e) = core.sync_client_log(true).await {
             tracing::warn!("Initial Client.txt sync failed: {e}");
         }
@@ -224,7 +543,6 @@ fn spawn_client_log_watcher(core: Arc<CoreState>) {
         *core.log_watcher_active.write().await = true;
         core.emit_status_updated().await;
 
-        // Debounce rapid log bursts and incrementally tail only newly appended bytes
         while rx.recv().await.is_some() {
             tokio::time::sleep(Duration::from_millis(450)).await;
             while rx.try_recv().is_ok() {}
@@ -233,12 +551,12 @@ fn spawn_client_log_watcher(core: Arc<CoreState>) {
                 tracing::warn!("Incremental Client.txt sync failed: {e}");
             }
         }
-        // Keep watcher alive until loop terminates
         drop(watcher);
     });
 }
 
-/// Optional opt-in passive Clipboard Watcher: detects user-initiated Ctrl+C PoE 2 equippable items.
+/// Optional opt-in passive Clipboard Watcher: detects user-initiated Ctrl+C PoE 2 Equipment,
+/// Gems, and all other items. Respects `CaptureMode::Equip` vs `CaptureMode::Evaluate`.
 /// Never sends any synthetic keys or automates gameplay (100% GGG ToS compliant).
 fn spawn_clipboard_watcher(
     app: AppHandle,
@@ -248,7 +566,7 @@ fn spawn_clipboard_watcher(
     tauri::async_runtime::spawn(async move {
         let mut last_seen = String::new();
         loop {
-            tokio::time::sleep(Duration::from_millis(750)).await;
+            tokio::time::sleep(Duration::from_millis(700)).await;
             let enabled = *core.clipboard_watcher_enabled.read().await;
             if !enabled {
                 continue;
@@ -271,37 +589,385 @@ fn spawn_clipboard_watcher(
             }
             last_seen = text.clone();
 
-            if let Ok(mut item) = parse_poe2_clipboard_item(&text, None) {
-                // Ignore non-equippable items (Currency, Gems, Waystones, Unknown slots)
-                if !is_equippable_item(&item) {
-                    continue;
-                }
+            let Ok(parsed) = parse_poe2_clipboard_any(&text, None) else {
+                continue;
+            };
+            let mode = *core.capture_mode.read().await;
 
-                let (slot_key, item_name) = {
-                    let mut snap = core.snapshot.write().await;
-                    if item.slot == GearSlot::Ring1 {
-                        if let Some(existing) = snap.equipped_items.get("Ring1") {
-                            if existing.name != item.name {
-                                item.slot = GearSlot::Ring2;
-                            }
-                        }
-                    }
-                    let slot_key = item.slot.as_key().to_string();
-                    let item_name = item.name.clone();
-                    snap.equipped_items.insert(slot_key.clone(), item);
-                    snap.record_source(DataSource::Clipboard);
-                    snap.updated_at = Utc::now();
-                    (slot_key, item_name)
+            if mode == CaptureMode::Evaluate {
+                let stash_item = match parsed {
+                    ParsedClipboardEntry::Equipment(eq) => CapturedStashItem::from_equipped(
+                        format!("eq-{:08x}", rand::random::<u32>()),
+                        &eq,
+                    ),
+                    ParsedClipboardEntry::Gem(gem) => CapturedStashItem {
+                        id: gem.id.clone(),
+                        category: "gem".to_string(),
+                        slot: GearSlot::Unknown,
+                        item_class: gem.item_class.clone(),
+                        rarity: ItemRarity::Gem,
+                        name: gem.name.clone(),
+                        base_type: gem.kind.clone(),
+                        item_level: gem.level,
+                        quality: gem.quality,
+                        sockets: None,
+                        requirements: gem.requirements.clone(),
+                        implicits: gem.tags.clone(),
+                        explicits: gem.mods.clone(),
+                        runes_and_enchants: Vec::new(),
+                        raw_text: gem.raw_text.clone(),
+                        source: DataSource::Clipboard,
+                        captured_at: gem.captured_at,
+                    },
+                    ParsedClipboardEntry::Other(other) => other,
                 };
 
-                let _ = core.persist_and_emit_snapshot().await;
+                let item_name = stash_item.name.clone();
                 let _ = app.emit(
-                    "exiletome://clipboard-captured",
-                    serde_json::json!({ "slot": slot_key, "name": item_name }),
+                    "exiletome://evaluating-drop",
+                    serde_json::json!({ "name": item_name, "category": stash_item.category }),
                 );
+
+                let core_eval = Arc::clone(&core);
+                let app_eval = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    match core_eval.evaluate_stash_item(stash_item).await {
+                        Ok((eval, _)) => {
+                            if !*core_eval.overlay_open.read().await {
+                                send_os_notification(
+                                    &format!("{:?}: {}", eval.verdict, eval.item.name),
+                                    &eval.headline,
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            let _ = app_eval.emit(
+                                "exiletome://ai-error",
+                                serde_json::json!({ "error": e.to_string() }),
+                            );
+                        }
+                    }
+                });
+                continue;
+            }
+
+            // Equip Mode: capture Equipment + Gems cleanly; send non-equippables to AI Evaluator if AI is ready
+            match parsed {
+                ParsedClipboardEntry::Equipment(mut item) => {
+                    let (slot_key, item_name) = {
+                        let mut snap = core.snapshot.write().await;
+                        if item.slot == GearSlot::Ring1 {
+                            if let Some(existing) = snap.equipped_items.get("Ring1") {
+                                if existing.name != item.name {
+                                    item.slot = GearSlot::Ring2;
+                                }
+                            }
+                        }
+                        let slot_key = item.slot.as_key().to_string();
+                        let item_name = item.name.clone();
+                        snap.equipped_items.insert(slot_key.clone(), item);
+                        snap.record_source(DataSource::Clipboard);
+                        snap.updated_at = Utc::now();
+                        (slot_key, item_name)
+                    };
+
+                    let _ = core.persist_and_emit_snapshot().await;
+                    let _ = app.emit(
+                        "exiletome://clipboard-captured",
+                        serde_json::json!({ "slot": slot_key, "name": item_name }),
+                    );
+                }
+                ParsedClipboardEntry::Gem(gem) => {
+                    let gem_name = gem.name.clone();
+                    {
+                        let mut snap = core.snapshot.write().await;
+                        CoreState::upsert_captured_gem(&mut snap, gem);
+                    }
+                    let _ = core.persist_and_emit_snapshot().await;
+                    let _ = app.emit(
+                        "exiletome://clipboard-captured",
+                        serde_json::json!({ "slot": "Gem", "name": gem_name }),
+                    );
+                }
+                ParsedClipboardEntry::Other(other) => {
+                    let ai_ready = core.ai_config.read().await.public_status().configured;
+                    if ai_ready {
+                        let core_eval = Arc::clone(&core);
+                        let app_eval = app.clone();
+                        let _ = app.emit(
+                            "exiletome://evaluating-drop",
+                            serde_json::json!({ "name": other.name, "category": other.category }),
+                        );
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(e) = core_eval.evaluate_stash_item(other).await {
+                                let _ = app_eval.emit(
+                                    "exiletome://ai-error",
+                                    serde_json::json!({ "error": e.to_string() }),
+                                );
+                            }
+                        });
+                    }
+                }
             }
         }
     });
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct GamepadButtonState {
+    buttons: [bool; 32],
+    prev_scan_chord: bool,
+    prev_toggle_chord: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl GamepadButtonState {
+    /// Parses an 8-byte Linux `js_event` (`u32 time, i16 value, u8 type, u8 number`) and
+    /// returns `(scan_chord_rising, toggle_chord_rising)` for this device.
+    fn process_event(&mut self, buf: &[u8; 8]) -> (bool, bool) {
+        let value = i16::from_le_bytes([buf[4], buf[5]]);
+        let is_init = (buf[6] & 0x80) != 0;
+        let ev_type = buf[6] & !0x80;
+        let number = buf[7] as usize;
+        if ev_type != 1 || number >= self.buttons.len() {
+            return (false, false);
+        }
+
+        self.buttons[number] = value != 0;
+        let scan_chord_held = self.buttons[4] && self.buttons[5] && self.buttons[3];
+        let toggle_chord_held = self.buttons[4] && self.buttons[5] && self.buttons[2];
+
+        if is_init {
+            self.prev_scan_chord = scan_chord_held;
+            self.prev_toggle_chord = toggle_chord_held;
+            return (false, false);
+        }
+
+        let scan_rising = scan_chord_held && !self.prev_scan_chord;
+        let toggle_rising = toggle_chord_held && !self.prev_toggle_chord;
+        self.prev_scan_chord = scan_chord_held;
+        self.prev_toggle_chord = toggle_chord_held;
+        (scan_rising, toggle_rising)
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct LinuxGamepadSlot {
+    file: std::fs::File,
+    state: GamepadButtonState,
+}
+
+#[cfg(target_os = "linux")]
+fn open_gamepad_nonblocking(idx: usize) -> Option<LinuxGamepadSlot> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    #[cfg(any(target_arch = "mips", target_arch = "mips64"))]
+    const O_NONBLOCK: i32 = 0x0080;
+    #[cfg(any(target_arch = "sparc", target_arch = "sparc64"))]
+    const O_NONBLOCK: i32 = 0x4000;
+    #[cfg(not(any(
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "sparc",
+        target_arch = "sparc64"
+    )))]
+    const O_NONBLOCK: i32 = 0o4000;
+
+    let path = format!("/dev/input/js{idx}");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(&path)
+        .ok()?;
+    Some(LinuxGamepadSlot {
+        file,
+        state: GamepadButtonState::default(),
+    })
+}
+
+/// Strictly read-only background Gamepad Chord Listener (Linux `/dev/input/js0..js3`, zero C deps,
+/// zero game input injection). Supports couch/Sunshine controller play:
+/// - `LB + RB + Y/Triangle` (buttons 4 + 5 + 3): Passive Screen Scan via AI Vision
+/// - `LB + RB + X/Square` (buttons 4 + 5 + 2): Toggle Overlay HUD window
+fn spawn_gamepad_chord_listener(
+    app: AppHandle,
+    core: Arc<CoreState>,
+    scan_in_flight: Arc<AtomicBool>,
+) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::thread::Builder::new()
+            .name("exiletome-gamepad".to_string())
+            .spawn(move || {
+                use std::io::{ErrorKind, Read};
+                use std::time::Instant;
+
+                const MAX_GAMEPAD_SLOTS: usize = 4;
+                const MAX_EVENTS_PER_TICK: usize = 128;
+
+                let mut slots: [Option<LinuxGamepadSlot>; MAX_GAMEPAD_SLOTS] =
+                    std::array::from_fn(|_| None);
+                let mut was_connected = false;
+                let mut last_scan: Option<Instant> = None;
+                let mut last_toggle: Option<Instant> = None;
+                let mut last_rescan: Option<Instant> = None;
+
+                loop {
+                    if last_rescan.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                        last_rescan = Some(Instant::now());
+                        for (idx, slot) in slots.iter_mut().enumerate() {
+                            if slot.is_none() {
+                                *slot = open_gamepad_nonblocking(idx);
+                            }
+                        }
+                    }
+
+                    for slot in &mut slots {
+                        let Some(dev) = slot.as_mut() else {
+                            continue;
+                        };
+
+                        let mut disconnected = false;
+                        let mut buf = [0u8; 8];
+                        for _ in 0..MAX_EVENTS_PER_TICK {
+                            match dev.file.read(&mut buf) {
+                                Ok(8) => {
+                                    let (scan_rising, toggle_rising) =
+                                        dev.state.process_event(&buf);
+
+                                    // LB (4) + RB (5) + Y/Triangle (3) => Passive Screen Scan
+                                    if scan_rising
+                                        && last_scan.is_none_or(|t| {
+                                            t.elapsed() >= Duration::from_millis(2500)
+                                        })
+                                        && scan_in_flight
+                                            .compare_exchange(
+                                                false,
+                                                true,
+                                                Ordering::AcqRel,
+                                                Ordering::Acquire,
+                                            )
+                                            .is_ok()
+                                    {
+                                        last_scan = Some(Instant::now());
+                                        let app_scan = app.clone();
+                                        let core_scan = Arc::clone(&core);
+                                        let scan_guard =
+                                            ScanInFlightGuard(Arc::clone(&scan_in_flight));
+                                        tauri::async_runtime::spawn(async move {
+                                            let _scan_guard = scan_guard;
+                                            let _ = app_scan.emit(
+                                                "exiletome://evaluating-drop",
+                                                serde_json::json!({ "name": "Screen Scan", "category": "vision" }),
+                                            );
+                                            match capture_passive_screen_png().await {
+                                                Ok(png) => {
+                                                    let res = core_scan
+                                                        .evaluate_screen_image(png.path())
+                                                        .await;
+                                                    drop(png);
+                                                    match res {
+                                                        Ok((eval, _)) => {
+                                                            if !*core_scan
+                                                                .overlay_open
+                                                                .read()
+                                                                .await
+                                                            {
+                                                                send_os_notification(
+                                                                    &format!(
+                                                                        "{:?}: {}",
+                                                                        eval.verdict,
+                                                                        eval.item.name
+                                                                    ),
+                                                                    &eval.headline,
+                                                                );
+                                                            }
+                                                        }
+                                                        Err(e) => {
+                                                            let _ = app_scan.emit(
+                                                                "exiletome://ai-error",
+                                                                serde_json::json!({ "error": e.to_string() }),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    let _ = app_scan.emit(
+                                                        "exiletome://ai-error",
+                                                        serde_json::json!({ "error": e }),
+                                                    );
+                                                }
+                                            }
+                                        });
+                                    }
+
+                                    // LB (4) + RB (5) + X/Square (2) => Toggle Overlay HUD
+                                    if toggle_rising
+                                        && last_toggle.is_none_or(|t| {
+                                            t.elapsed() >= Duration::from_millis(900)
+                                        })
+                                    {
+                                        last_toggle = Some(Instant::now());
+                                        let app_ov = app.clone();
+                                        let core_ov = Arc::clone(&core);
+                                        tauri::async_runtime::spawn(async move {
+                                            let is_open = *core_ov.overlay_open.read().await;
+                                            if is_open {
+                                                let _ =
+                                                    close_overlay_internal(&app_ov, &core_ov).await;
+                                            } else {
+                                                let mode = core_ov.overlay_mode.read().await.clone();
+                                                let _ = open_or_configure_overlay(
+                                                    &app_ov, &core_ov, &mode,
+                                                )
+                                                .await;
+                                            }
+                                        });
+                                    }
+                                }
+                                Ok(0) => {
+                                    disconnected = true;
+                                    break;
+                                }
+                                Ok(_) => break,
+                                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                                Err(_) => {
+                                    disconnected = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if disconnected {
+                            *slot = None;
+                        }
+                    }
+
+                    let any_connected = slots.iter().any(Option::is_some);
+                    if any_connected != was_connected {
+                        was_connected = any_connected;
+                        let core_c = Arc::clone(&core);
+                        tauri::async_runtime::spawn(async move {
+                            *core_c.gamepad_connected.write().await = any_connected;
+                            core_c.emit_status_updated().await;
+                        });
+                    }
+
+                    if any_connected {
+                        std::thread::sleep(Duration::from_millis(25));
+                    } else {
+                        std::thread::sleep(Duration::from_secs(2));
+                        last_rescan = None;
+                    }
+                }
+            });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, core, scan_in_flight);
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -313,32 +979,133 @@ pub fn run() {
     let api_url = format!("http://127.0.0.1:{DEFAULT_API_PORT}");
     let core = CoreState::new(initial_snapshot, paths, api_url, "loopback".to_string());
     let clipboard_tx = spawn_clipboard_worker();
+    let scan_in_flight = Arc::new(AtomicBool::new(false));
 
     let core_for_setup = Arc::clone(&core);
     let clipboard_tx_for_setup = clipboard_tx.clone();
+    let scan_in_flight_for_setup = Arc::clone(&scan_in_flight);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .manage(DesktopState { core, clipboard_tx })
+        .manage(DesktopState {
+            core,
+            clipboard_tx,
+            scan_in_flight,
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
             spawn_core_event_bridge(handle.clone(), Arc::clone(&core_for_setup));
             spawn_local_api_server(Arc::clone(&core_for_setup));
             spawn_client_log_watcher(Arc::clone(&core_for_setup));
-            spawn_clipboard_watcher(handle, Arc::clone(&core_for_setup), clipboard_tx_for_setup);
+            spawn_clipboard_watcher(
+                handle.clone(),
+                Arc::clone(&core_for_setup),
+                clipboard_tx_for_setup,
+            );
+            spawn_gamepad_chord_listener(
+                handle.clone(),
+                Arc::clone(&core_for_setup),
+                scan_in_flight_for_setup,
+            );
 
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_title("ExileTome — Path of Exile 2 Companion");
+                let _ = window.set_title("ExileTome — PoE 2 AI Build Strategist");
+                let app_on_main_close = handle;
+                window.on_window_event(move |ev| {
+                    if matches!(
+                        ev,
+                        tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+                    ) {
+                        if let Some(overlay) = app_on_main_close.get_webview_window("overlay") {
+                            let _ = overlay.close();
+                        }
+                    }
+                });
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_runtime_status,
             get_snapshot,
+            get_ledger,
             set_clipboard_watcher,
+            set_capture_mode,
+            open_overlay_window,
+            close_overlay_window,
+            scan_screen_now,
             sync_client_log_now,
             copy_text_to_clipboard,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ExileTome desktop application");
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::GamepadButtonState;
+
+    fn js_button_event(number: u8, pressed: bool, is_init: bool) -> [u8; 8] {
+        let value: i16 = if pressed { 1 } else { 0 };
+        let value_bytes = value.to_le_bytes();
+        let ev_type = if is_init { 0x81 } else { 0x01 };
+        [0, 0, 0, 0, value_bytes[0], value_bytes[1], ev_type, number]
+    }
+
+    #[test]
+    fn gamepad_button_state_isolates_devices_and_detects_rising_chords() {
+        let mut dev0 = GamepadButtonState::default();
+        let mut dev1 = GamepadButtonState::default();
+
+        // Init events holding LB+RB+Y must NOT fire a chord
+        assert_eq!(
+            dev0.process_event(&js_button_event(4, true, true)),
+            (false, false)
+        );
+        assert_eq!(
+            dev0.process_event(&js_button_event(5, true, true)),
+            (false, false)
+        );
+        assert_eq!(
+            dev0.process_event(&js_button_event(3, true, true)),
+            (false, false)
+        );
+
+        // dev0 holding LB+RB must NOT cause dev1 pressing Y to trigger scan
+        assert_eq!(
+            dev1.process_event(&js_button_event(3, true, false)),
+            (false, false)
+        );
+        assert_eq!(
+            dev1.process_event(&js_button_event(3, false, false)),
+            (false, false)
+        );
+
+        // dev1 pressing LB + RB + Y triggers scan once on rising edge
+        assert_eq!(
+            dev1.process_event(&js_button_event(4, true, false)),
+            (false, false)
+        );
+        assert_eq!(
+            dev1.process_event(&js_button_event(5, true, false)),
+            (false, false)
+        );
+        assert_eq!(
+            dev1.process_event(&js_button_event(3, true, false)),
+            (true, false)
+        );
+        // Unrelated button while chord held must not re-fire
+        assert_eq!(
+            dev1.process_event(&js_button_event(0, true, false)),
+            (false, false)
+        );
+        // Pressing X while LB+RB held triggers toggle chord once on rising edge
+        assert_eq!(
+            dev1.process_event(&js_button_event(2, true, false)),
+            (false, true)
+        );
+        assert_eq!(
+            dev1.process_event(&js_button_event(2, false, false)),
+            (false, false)
+        );
+    }
 }

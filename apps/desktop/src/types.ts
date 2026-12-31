@@ -31,11 +31,62 @@ export type ItemRarity =
 export type DataSource =
   | 'ClientLog'
   | 'Clipboard'
-  | 'PathOfBuilding2'
+  | 'ScreenVision'
   | 'GggOAuth'
-  | 'BuildPlanner';
+  | 'BuildPlanner'
+  | 'Unknown';
+
+export type CaptureMode = 'equip' | 'evaluate';
+export type OverlayMode = 'overlay' | 'dock';
+
+export type AiProviderKind =
+  | 'antigravity_cli'
+  | 'gemini_api'
+  | 'claude_cli'
+  | 'anthropic_api'
+  | 'codex_cli'
+  | 'openai_api';
+
+export type DropVerdict = 'UPGRADE' | 'CRAFT' | 'KEEP' | 'SELL';
 
 export interface EquippedItem {
+  slot: GearSlot;
+  item_class: string;
+  rarity: ItemRarity;
+  name: string;
+  base_type: string;
+  item_level: number | null;
+  quality: number | null;
+  sockets: string | null;
+  requirements: string[];
+  implicits: string[];
+  explicits: string[];
+  runes_and_enchants: string[];
+  raw_text: string | null;
+  source: DataSource;
+  captured_at: string;
+}
+
+export interface CapturedGem {
+  id: string;
+  name: string;
+  kind: 'active' | 'support' | 'spirit' | 'uncut' | 'unknown' | string;
+  item_class: string;
+  level: number | null;
+  quality: number | null;
+  tags: string[];
+  cost: string | null;
+  cast_time: string | null;
+  requirements: string[];
+  mods: string[];
+  raw_text: string | null;
+  source: DataSource;
+  captured_at: string;
+}
+
+export interface CapturedStashItem {
+  id: string;
+  category: string;
   slot: GearSlot;
   item_class: string;
   rarity: ItemRarity;
@@ -98,6 +149,7 @@ export interface LiveCharacterSnapshot {
   oauth_passive_hashes: number[];
   equipped_items: Record<string, EquippedItem>;
   skill_groups: GemLinkGroup[];
+  captured_gems: CapturedGem[];
   recent_events: RecentEvent[];
   active_sources: DataSource[];
 }
@@ -105,8 +157,9 @@ export interface LiveCharacterSnapshot {
 export interface DiscoveredPaths {
   client_log_path: string | null;
   build_planner_dir: string | null;
-  pob2_builds_dir: string | null;
   snapshot_file_path: string;
+  ledger_file_path: string;
+  ai_config_path: string;
   os: string;
 }
 
@@ -126,23 +179,128 @@ export interface RuntimeStatus {
   api_error: string | null;
   paths: DiscoveredPaths;
   clipboard_watcher_enabled: boolean;
+  capture_mode: CaptureMode;
   log_watcher_active: boolean;
+  overlay_open: boolean;
+  overlay_mode: OverlayMode | string;
+  gamepad_connected: boolean;
+  ai_configured: boolean;
+  ai_provider_label: string | null;
   oauth: OAuthConfigState;
 }
 
-export interface BuildPlannerFileEntry {
-  filename: string;
-  path: string;
-  build_name: string | null;
-  passives_count: number;
-  skills_count: number;
+export interface CliDetectionInfo {
+  installed: boolean;
+  path: string | null;
 }
 
-export interface GggCharacterSummary {
-  id: string | null;
-  name: string;
-  realm: string | null;
-  class: string;
-  league: string | null;
-  level: number;
+export interface AiPublicStatus {
+  provider: AiProviderKind;
+  provider_label: string;
+  model: string;
+  default_model: string;
+  response_language: string;
+  configured: boolean;
+  has_gemini_key: boolean;
+  has_anthropic_key: boolean;
+  has_openai_key: boolean;
+  agy_cli: CliDetectionInfo;
+  claude_cli: CliDetectionInfo;
+  codex_cli: CliDetectionInfo;
+}
+
+export interface AiConfigUpdate {
+  provider?: AiProviderKind;
+  model?: string;
+  gemini_api_key?: string;
+  anthropic_api_key?: string;
+  openai_api_key?: string;
+  response_language?: string;
+}
+
+export interface AiTestResult {
+  ok: boolean;
+  provider: string;
+  latency_ms: number;
+  message: string;
+}
+
+export interface PassiveRecommendation {
+  id: string;
+  name_pt: string;
+  name_en: string;
+  kind: 'passive' | 'ascendancy' | string;
+  reason: string;
+  priority: number;
+  completed: boolean;
+}
+
+export interface SlotUpgradeTarget {
+  slot: string;
+  target_mods: string[];
+  urgency: 'high' | 'medium' | 'low' | string;
+  notes: string;
+}
+
+export interface GemPlanEntry {
+  active_gem: string;
+  supports: string[];
+  notes: string;
+}
+
+export interface LedgerDecision {
+  timestamp: string;
+  summary: string;
+}
+
+export interface BuildPathOption {
+  id: string;
+  title: string;
+  summary: string;
+  pros: string[];
+  cons: string[];
+}
+
+export interface ChatTurn {
+  id: string;
+  role: 'user' | 'assistant' | string;
+  content: string;
+  timestamp: string;
+  suggested_paths: BuildPathOption[];
+}
+
+export interface EvaluatedDrop {
+  id: string;
+  item: CapturedStashItem;
+  verdict: DropVerdict;
+  score: number;
+  headline: string;
+  comparison: string[];
+  reasoning: string;
+  equipped_item_name: string | null;
+  evaluated_by: string;
+  evaluated_at: string;
+}
+
+export interface CharacterLedger {
+  character_key: string;
+  setup_completed: boolean;
+  archetype: string;
+  goal: string;
+  strategy_summary: string;
+  passive_roadmap: PassiveRecommendation[];
+  slot_priorities: SlotUpgradeTarget[];
+  gem_plan: GemPlanEntry[];
+  decisions: LedgerDecision[];
+  triage_items: EvaluatedDrop[];
+  chat_history: ChatTurn[];
+  updated_at: string;
+}
+
+export interface LevelUpAlertPayload {
+  level: number | null;
+  quest_passives: number;
+  next_passive_pt: string | null;
+  next_passive_en: string | null;
+  reason: string | null;
 }

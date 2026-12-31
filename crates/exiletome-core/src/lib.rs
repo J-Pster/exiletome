@@ -1,36 +1,41 @@
+pub mod ai;
 pub mod api;
 pub mod build_planner;
 pub mod client_log;
 pub mod clipboard;
 pub mod discovery;
+pub mod ledger;
 pub mod models;
 pub mod oauth;
-pub mod pob2;
 pub mod store;
 
 #[cfg(test)]
 mod tests {
+    use crate::ai::{extract_json_object, AiConfig, AiConfigUpdate, AiProviderKind};
     use crate::api::{build_router, CoreState};
     use crate::build_planner::{
         build_file_from_snapshot, export_build_planner_file, list_build_planner_files,
         sanitize_build_filename,
     };
     use crate::client_log::apply_client_log_content;
-    use crate::clipboard::{is_poe_clipboard_item, parse_poe2_clipboard_item};
+    use crate::clipboard::{
+        is_poe_clipboard_item, parse_poe2_clipboard_any, parse_poe2_clipboard_item,
+        ParsedClipboardEntry,
+    };
     use crate::discovery::parse_libraryfolders_vdf;
+    use crate::ledger::{
+        apply_ledger_patch, load_ledger_store, reconcile_ledger_with_snapshot,
+        save_ledger_store_atomic, summarize_gear_stats, CharacterLedger, LedgerPatch, LedgerStore,
+        PassiveRecommendation,
+    };
     use crate::models::{DiscoveredPaths, GearSlot, ItemRarity, LiveCharacterSnapshot};
     use crate::oauth::{
         apply_ggg_character_detail, build_pkce_authorization, GggApiItem, GggApiPassives,
         GggCharacterDetail, GggSocketedGem,
     };
-    use crate::pob2::{apply_pob2_xml, decode_pob2_share_code};
     use crate::store::{load_snapshot, save_snapshot_atomic};
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use base64::Engine;
-    use flate2::write::ZlibEncoder;
-    use flate2::Compression;
     use std::io::Write;
     use tempfile::tempdir;
     use tower::ServiceExt;
@@ -141,47 +146,79 @@ Requer: Nível 16, 28 For
     }
 
     #[test]
-    fn decodes_and_imports_pob2_share_code_and_xml() {
-        let xml = r#"<PathOfBuilding>
-  <Build level="28" className="Druid" ascendClassName="Oracle" />
-  <Skills>
-    <Skill slot="Weapon 1" enabled="true">
-      <Gem nameSpec="Entangle" level="8" quality="5" enabled="true" />
-      <Gem nameSpec="Accelerated Growth" level="1" quality="0" enabled="true" />
-      <Gem nameSpec="Zenith I" level="1" quality="0" enabled="true" />
-    </Skill>
-  </Skills>
-  <Items>
-    <Item id="1">
-Rarity: RARE
-Grove Sceptre
-Ashen Staff
-Item Level: 25
-+2 to Level of all Physical Spell Skills
-45% increased Spell Damage
-    </Item>
-    <ItemSet id="1">
-      <Slot name="Weapon 1" itemId="1" />
-    </ItemSet>
-  </Items>
-</PathOfBuilding>"#;
+    fn parses_universal_clipboard_gems_unusable_headers_and_stash_items() {
+        // 1. PT-BR unusable warning header must NOT overwrite item name/base_type
+        let pt_unusable = r#"Classe do Item: Talismãs
+Raridade: Raro
+Você não pode usar este item. Os efeitos serão ignorados.
+--------
+Rasgo do Arrebatamento
+Talismã de Metamorfo
+--------
+Dano Físico: 18-33 (augmented)
+--------
+Requer: Nível 9
+--------
+Nível do Item: 15
+--------
+Dano físico aumentado em 81%
+"#;
+        match parse_poe2_clipboard_any(pt_unusable, None).unwrap() {
+            ParsedClipboardEntry::Equipment(eq) => {
+                assert_eq!(eq.slot, GearSlot::Weapon2);
+                assert_eq!(eq.name, "Rasgo do Arrebatamento");
+                assert_eq!(eq.base_type, "Talismã de Metamorfo");
+                assert_eq!(eq.item_level, Some(15));
+                assert_eq!(eq.explicits, vec!["Dano físico aumentado em 81%"]);
+            }
+            other => panic!("expected Equipment, got {other:?}"),
+        }
 
-        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
-        enc.write_all(xml.as_bytes()).unwrap();
-        let compressed = enc.finish().unwrap();
-        let code = URL_SAFE_NO_PAD.encode(compressed);
+        // 2. Skill Gem capture (PT-BR & EN)
+        let pt_gem = r#"Classe do Item: Gemas de Habilidade
+Raridade: Gema
+Emaranhar
+--------
+Magia, Área, Duração, Físico, Planta
+Nível: 8
+Custo: 22 de Mana
+Tempo de Conjuração: 0.70 s
+--------
+Requisitos:
+Nível: 26
+--------
+Cria vinhas que desaceleram inimigos.
+"#;
+        match parse_poe2_clipboard_any(pt_gem, None).unwrap() {
+            ParsedClipboardEntry::Gem(gem) => {
+                assert_eq!(gem.name, "Emaranhar");
+                assert_eq!(gem.kind, "active");
+                assert_eq!(gem.level, Some(8));
+                assert!(gem.tags.iter().any(|t| t == "Planta"));
+                assert_eq!(gem.cost.as_deref(), Some("Custo: 22 de Mana"));
+            }
+            other => panic!("expected Gem, got {other:?}"),
+        }
 
-        let decoded = decode_pob2_share_code(&code).unwrap();
-        let mut snap = LiveCharacterSnapshot::default();
-        let summary = apply_pob2_xml(&decoded, &mut snap).unwrap();
+        // 3. Uncut Support Gem capture
+        let uncut = "Item Class: Uncut Support Gems\nRarity: Currency\nUncut Support Gem (Level 2)\n--------\nCreates a Support Gem";
+        match parse_poe2_clipboard_any(uncut, None).unwrap() {
+            ParsedClipboardEntry::Gem(gem) => {
+                assert_eq!(gem.kind, "uncut");
+                assert_eq!(gem.level, Some(2));
+            }
+            other => panic!("expected Uncut Gem, got {other:?}"),
+        }
 
-        assert_eq!(summary.ascendancy.as_deref(), Some("Oracle"));
-        assert_eq!(summary.level, Some(28));
-        assert_eq!(summary.items_imported, 1);
-        assert_eq!(summary.skill_groups_imported, 1);
-        assert_eq!(snap.equipped_items["Weapon1"].name, "Grove Sceptre");
-        assert_eq!(snap.skill_groups[0].active_gem, "Entangle");
-        assert_eq!(snap.skill_groups[0].supports.len(), 2);
+        // 4. Waystone / Currency classified cleanly into Other for AI evaluation
+        let waystone = "Item Class: Waystones\nRarity: Rare\nDeadly Waystone\nWaystone (Tier 12)\n--------\nItem Level: 79\n--------\nMonsters deal 25% extra Damage as Lightning";
+        match parse_poe2_clipboard_any(waystone, None).unwrap() {
+            ParsedClipboardEntry::Other(st) => {
+                assert_eq!(st.category, "waystone");
+                assert_eq!(st.name, "Deadly Waystone");
+            }
+            other => panic!("expected Other(waystone), got {other:?}"),
+        }
     }
 
     #[test]
@@ -371,100 +408,7 @@ Item Level: 25
     }
 
     #[test]
-    fn maps_pob2_and_ggg_slots_and_fixes_xml_sets_gems_and_magic_items() {
-        let xml = r#"<PathOfBuilding>
-  <Build level="40" className="Druid" ascendClassName="Oracle" />
-  <Skills activeSkillSet="2">
-    <SkillSet id="1">
-      <Skill slot="Weapon 1" enabled="true">
-        <Gem skillId="OldSkillId" nameSpec="Old Skill" level="5" quality="0" enabled="true" />
-      </Skill>
-    </SkillSet>
-    <SkillSet id="2">
-      <Skill slot="Weapon 1" enabled="true">
-        <Gem skillId="EntanglePlayer" nameSpec="Entangle" level="12" quality="10" enabled="true" />
-        <Gem skillId="SupportGrowth" nameSpec="Accelerated Growth" level="1" quality="0" enabled="true" />
-      </Skill>
-    </SkillSet>
-  </Skills>
-  <Items activeItemSet="2">
-    <Item id="1">
-Rarity: MAGIC
-Arcane Ashen Staff of the Tempest
-+2 to Level of all Physical Spell Skills
-15% increased Cast Speed
-    </Item>
-    <Item id="2">
-Rarity: RARE
-Iron Bulwark
-Bone Focus
-Item Level: 35
-+60 to maximum Energy Shield
-    </Item>
-    <Item id="3">
-Rarity: NORMAL
-Gnarled Staff
-+10 to Spirit
-    </Item>
-    <Item id="4">
-Rarity: RARE
-Swap Shield
-Oaken Buckler
-Item Level: 30
-+40 to maximum Life
-    </Item>
-    <Item id="99">
-Rarity: RARE
-Leaked Top Level Helmet
-Straw Hat
-+10 to maximum Life
-    </Item>
-    <Slot name="Helmet" itemId="99" />
-    <ItemSet id="1">
-      <Slot name="Helmet" itemId="99" />
-    </ItemSet>
-    <ItemSet id="2">
-      <Slot name="Weapon 1" itemId="1" />
-      <Slot name="Weapon 2" itemId="2" />
-      <Slot name="Weapon 1 Swap" itemId="3" />
-      <Slot name="Weapon 2 Swap" itemId="4" />
-      <Slot name="NonExistentSlot" itemId="99" />
-    </ItemSet>
-  </Items>
-</PathOfBuilding>"#;
-
-        let mut snap = LiveCharacterSnapshot::default();
-        let summary = apply_pob2_xml(xml, &mut snap).unwrap();
-
-        // Only active SkillSet (id=2) imported, and nameSpec beats earlier skillId
-        assert_eq!(summary.skill_groups_imported, 1);
-        assert_eq!(snap.skill_groups[0].active_gem, "Entangle");
-        assert_eq!(snap.skill_groups[0].supports, vec!["Accelerated Growth"]);
-
-        // Only active ItemSet (id=2) imported; top-level Slot Helmet=99 must NOT leak
-        assert!(!snap.equipped_items.contains_key("Helmet"));
-        assert!(!snap.equipped_items.contains_key("Unknown"));
-        assert_eq!(summary.items_imported, 4);
-
-        // PoB2 weapon/offhand swap mapping
-        let w1 = &snap.equipped_items["Weapon1"];
-        assert_eq!(w1.name, "Arcane Ashen Staff of the Tempest");
-        assert_eq!(w1.base_type, "Arcane Ashen Staff of the Tempest");
-        assert_eq!(
-            w1.explicits,
-            vec![
-                "+2 to Level of all Physical Spell Skills",
-                "15% increased Cast Speed"
-            ]
-        );
-        assert_eq!(snap.equipped_items["Offhand1"].name, "Iron Bulwark");
-        assert_eq!(snap.equipped_items["Weapon2"].name, "Gnarled Staff");
-        assert_eq!(
-            snap.equipped_items["Weapon2"].explicits,
-            vec!["+10 to Spirit"]
-        );
-        assert_eq!(snap.equipped_items["Offhand2"].name, "Swap Shield");
-
+    fn maps_ggg_flasks_jewels_and_skips_unknown_slots() {
         // GGG API Flask (Life/Mana) + PassiveJewels + Unknown skip
         let mut oauth_snap = LiveCharacterSnapshot::default();
         let synced = apply_ggg_character_detail(
@@ -545,19 +489,98 @@ Straw Hat
     }
 
     #[test]
-    fn pob2_decode_returns_payload_too_large_on_multibyte_utf8_boundary() {
-        use crate::pob2::Pob2Error;
+    fn ledger_persists_reconciles_passives_summarizes_gear_and_parses_ai_json() {
+        let dir = tempdir().unwrap();
+        let ledger_path = dir.path().join("ledger.json");
 
-        // 3-byte UTF-8 character 'é' is 2 bytes; 'あ' is 3 bytes. Repeating 'あ' ensures
-        // 8 MiB + 1 byte cuts directly inside a multi-byte UTF-8 character.
-        let oversized = "あ".repeat(3_000_000); // 9,000,000 bytes > 8 MiB
-        let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
-        enc.write_all(oversized.as_bytes()).unwrap();
-        let compressed = enc.finish().unwrap();
-        let code = URL_SAFE_NO_PAD.encode(compressed);
+        let mut snap = LiveCharacterSnapshot::default();
+        snap.character.character_name = Some("JoaoPster".to_string());
+        apply_client_log_content(
+            "2026/12/29 15:16:06 26015577 f4ab5b1d [INFO Client 312] Successfully allocated passive skill id: physical67, name: Voltar à Natureza\n",
+            &mut snap,
+        );
+        let boots = parse_poe2_clipboard_item(
+            "Classe do Item: Botas\nRaridade: Raro\nDeboche\nSandálias\n--------\nNível do Item: 20\n--------\n+28(20-29) de vida máxima\n+15% à resistência a dano elétrico\n+10% à resistência a dano de frio (rune)",
+            None,
+        )
+        .unwrap();
+        snap.equipped_items.insert("Boots".to_string(), boots);
 
-        let err = decode_pob2_share_code(&code).unwrap_err();
-        assert!(matches!(err, Pob2Error::PayloadTooLarge));
+        let stats = summarize_gear_stats(&snap);
+        assert_eq!(stats.flat_life_gear_total, 28);
+        assert_eq!(stats.lightning_res_gear_total, 15);
+        assert_eq!(stats.cold_res_gear_total, 10);
+
+        let mut ledger = CharacterLedger::new("JoaoPster");
+        apply_ledger_patch(
+            &mut ledger,
+            LedgerPatch {
+                setup_completed: Some(true),
+                archetype: Some("Plant Oracle Druid".to_string()),
+                goal: Some("Uber Pinnacle Bosses".to_string()),
+                strategy_summary: Some("Scale Physical Spell levels & Crit.".to_string()),
+                passive_roadmap: Some(vec![
+                    PassiveRecommendation {
+                        id: "physical67".to_string(),
+                        name_pt: "Voltar à Natureza".to_string(),
+                        name_en: "Return to Nature".to_string(),
+                        kind: "passive".to_string(),
+                        reason: "Core plant node".to_string(),
+                        priority: 1,
+                        completed: false,
+                    },
+                    PassiveRecommendation {
+                        id: "forced_outcome".to_string(),
+                        name_pt: "Resultado Forçado".to_string(),
+                        name_en: "Forced Outcome".to_string(),
+                        kind: "ascendancy".to_string(),
+                        reason: "Guaranteed critical hits".to_string(),
+                        priority: 2,
+                        completed: false,
+                    },
+                ]),
+                slot_priorities: None,
+                gem_plan: None,
+                new_decision: Some("Locked Plant Oracle path".to_string()),
+            },
+            &snap,
+        );
+        // physical67 should have been auto-reconciled to completed = true!
+        assert!(ledger.passive_roadmap[0].completed);
+        assert!(!ledger.passive_roadmap[1].completed);
+        assert_eq!(reconcile_ledger_with_snapshot(&mut ledger, &snap), 0);
+
+        let mut store = LedgerStore::default();
+        store.characters.insert("JoaoPster".to_string(), ledger);
+        save_ledger_store_atomic(&ledger_path, &store).unwrap();
+        let reloaded = load_ledger_store(&ledger_path);
+        assert_eq!(
+            reloaded.characters["JoaoPster"].archetype,
+            "Plant Oracle Druid"
+        );
+
+        // AI JSON extractor handles fenced JSON and prose wrappers cleanly
+        let fenced =
+            "Here is the strategy:\n```json\n{\"verdict\": \"UPGRADE\", \"score\": 92}\n```";
+        let extracted = extract_json_object(fenced).unwrap();
+        assert_eq!(extracted["verdict"], "UPGRADE");
+        assert_eq!(extracted["score"], 92);
+
+        // AI config public projection NEVER leaks raw secrets
+        let mut cfg = AiConfig::default();
+        cfg.apply_update(AiConfigUpdate {
+            provider: Some(AiProviderKind::GeminiApi),
+            model: Some("gemini-2.5-flash".to_string()),
+            gemini_api_key: Some("AIza-super-secret-value".to_string()),
+            anthropic_api_key: None,
+            openai_api_key: None,
+            response_language: Some("pt-BR".to_string()),
+        })
+        .unwrap();
+        let pub_json = serde_json::to_string(&cfg.public_status()).unwrap();
+        assert!(!pub_json.contains("AIza-super-secret-value"));
+        assert!(cfg.public_status().has_gemini_key);
+        assert!(cfg.public_status().configured);
     }
 
     #[test]
@@ -1199,35 +1222,85 @@ Straw Hat
         assert!(is_equippable_item(&parsed_buckler));
     }
 
-    #[test]
-    fn pob2_imports_top_level_slots_and_skills_even_when_active_set_attr_present() {
-        let xml = r#"<PathOfBuilding>
-  <Build level="35" className="Monk" ascendClassName="Invoker" />
-  <Skills activeSkillSet="1">
-    <Skill slot="Weapon 1" enabled="true">
-      <Gem nameSpec="Ice Strike" level="10" quality="0" enabled="true" />
-      <Gem nameSpec="Martial Tempo" level="1" quality="0" enabled="true" />
-    </Skill>
-  </Skills>
-  <Items activeItemSet="1">
-    <Item id="1">
-Rarity: RARE
-Frost Pillar
-Gothic Quarterstaff
-Item Level: 35
-+40% increased Physical Damage
-    </Item>
-    <Slot name="Weapon 1" itemId="1" />
-  </Items>
-</PathOfBuilding>"#;
+    #[tokio::test]
+    async fn api_serves_ai_status_config_redaction_ledger_and_gem_capture() {
+        let dir = tempdir().unwrap();
+        let paths = DiscoveredPaths {
+            snapshot_file_path: dir.path().join("live.json").to_string_lossy().to_string(),
+            ledger_file_path: dir.path().join("ledger.json").to_string_lossy().to_string(),
+            ai_config_path: dir
+                .path()
+                .join("ai-config.json")
+                .to_string_lossy()
+                .to_string(),
+            ..Default::default()
+        };
+        let state = CoreState::new(
+            LiveCharacterSnapshot::default(),
+            paths,
+            "http://127.0.0.1:48721".to_string(),
+            "loopback".to_string(),
+        );
+        let app = build_router(state);
 
-        let mut snap = LiveCharacterSnapshot::default();
-        let summary = apply_pob2_xml(xml, &mut snap).unwrap();
-        assert_eq!(summary.items_imported, 1);
-        assert_eq!(summary.skill_groups_imported, 1);
-        assert_eq!(snap.equipped_items["Weapon1"].name, "Frost Pillar");
-        assert_eq!(snap.skill_groups[0].active_gem, "Ice Strike");
-        assert_eq!(snap.skill_groups[0].supports, vec!["Martial Tempo"]);
+        let save_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ai/config")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "provider": "openai_api",
+                            "openai_api_key": "sk-test-never-expose"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(save_resp.status(), StatusCode::OK);
+        let body_bytes = axum::body::to_bytes(save_resp.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let body_text = String::from_utf8(body_bytes.to_vec()).unwrap();
+        assert!(!body_text.contains("sk-test-never-expose"));
+        assert!(body_text.contains("\"has_openai_key\":true"));
+
+        let gem_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/capture/clipboard")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "raw_text": "Item Class: Skill Gems\nRarity: Gem\nEntangle\n--------\nSpell, Area, Plant\nLevel: 8\nCost: 22 Mana"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(gem_resp.status(), StatusCode::OK);
+
+        let ledger_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ledger")
+                    .header("host", "127.0.0.1:48721")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ledger_resp.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -1421,5 +1494,856 @@ Item Level: 35
         }
         assert_eq!(emitted_levels.last().copied(), Some(14));
         assert_eq!(load_snapshot(&snap_path).character.level, Some(14));
+    }
+
+    #[tokio::test]
+    async fn api_rejects_binary_path_overrides_invalid_models_and_enforces_route_body_limits() {
+        use crate::ai::validate_model_name;
+
+        // Model allowlist checks
+        assert!(validate_model_name("").is_ok());
+        assert!(validate_model_name("gemini-2.5-flash").is_ok());
+        assert!(validate_model_name("claude-sonnet-4-6").is_ok());
+        assert!(validate_model_name("openai/gpt-4.1:latest").is_ok());
+        for bad in [
+            "-flag",
+            "../models/x",
+            "a/../b",
+            "gemini?key=1",
+            "gemini#frag",
+            "gemini 2.5",
+            &"a".repeat(129),
+        ] {
+            assert!(
+                validate_model_name(bad).is_err(),
+                "expected invalid model '{bad}'"
+            );
+        }
+
+        // Provider switch clears model override when omitted; public_status splits model & default_model
+        let mut cfg = AiConfig::default();
+        cfg.apply_update(AiConfigUpdate {
+            provider: Some(AiProviderKind::GeminiApi),
+            model: Some("gemini-2.5-pro".to_string()),
+            gemini_api_key: Some("k1".to_string()),
+            anthropic_api_key: None,
+            openai_api_key: None,
+            response_language: None,
+        })
+        .unwrap();
+        let st1 = cfg.public_status();
+        assert_eq!(st1.model, "gemini-2.5-pro");
+        assert_eq!(st1.default_model, "gemini-2.5-flash");
+
+        // Language-only update preserves model
+        cfg.apply_update(AiConfigUpdate {
+            provider: None,
+            model: None,
+            gemini_api_key: None,
+            anthropic_api_key: None,
+            openai_api_key: None,
+            response_language: Some("en".to_string()),
+        })
+        .unwrap();
+        assert_eq!(cfg.model, "gemini-2.5-pro");
+
+        // Switching provider without explicit model clears stale model
+        cfg.apply_update(AiConfigUpdate {
+            provider: Some(AiProviderKind::OpenAiApi),
+            model: None,
+            gemini_api_key: None,
+            anthropic_api_key: None,
+            openai_api_key: None,
+            response_language: None,
+        })
+        .unwrap();
+        let st2 = cfg.public_status();
+        assert_eq!(st2.model, "");
+        assert_eq!(st2.default_model, "gpt-4.1-mini");
+        assert_eq!(cfg.effective_model(), "gpt-4.1-mini");
+
+        let dir = tempdir().unwrap();
+        let paths = DiscoveredPaths {
+            snapshot_file_path: dir.path().join("live.json").to_string_lossy().to_string(),
+            ledger_file_path: dir.path().join("ledger.json").to_string_lossy().to_string(),
+            ai_config_path: dir
+                .path()
+                .join("ai-config.json")
+                .to_string_lossy()
+                .to_string(),
+            ..Default::default()
+        };
+        let state = CoreState::new(
+            LiveCharacterSnapshot::default(),
+            paths,
+            "http://127.0.0.1:48721".to_string(),
+            "loopback".to_string(),
+        );
+        let app = build_router(state);
+
+        // Caller-supplied binary path field rejected with 422 (deny_unknown_fields)
+        let bin_override = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ai/config")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "provider": "antigravity_cli",
+                            "agy_binary_path": "/bin/sh"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bin_override.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Invalid model rejected with 400
+        let bad_model = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ai/config")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "provider": "gemini_api",
+                            "model": "../evil?x=1"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_model.status(), StatusCode::BAD_REQUEST);
+
+        // Oversized (>512 KiB) payload blocked with 413 on normal endpoints
+        let big_payload = serde_json::json!({ "raw_text": "x".repeat(600 * 1024) }).to_string();
+        let big_clip = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/capture/clipboard")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(big_payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(big_clip.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // >512 KiB payload IS allowed to reach /api/ai/evaluate-image (scoped 12 MiB limit)
+        let big_img_payload =
+            serde_json::json!({ "image_base64": "A".repeat(600 * 1024) }).to_string();
+        let big_img = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ai/evaluate-image")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(big_img_payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(big_img.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // Oversized chat message rejected with 400
+        let huge_chat = serde_json::json!({ "message": "a".repeat(20 * 1024) }).to_string();
+        let chat_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ledger/chat")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(huge_chat))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(chat_resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn clipboard_rejects_json_dumps_handles_unusable_gems_and_blocks_currency_slot_override() {
+        // 1. Exported character JSON containing raw_text with "--------" and "Rarity:" must be rejected
+        let copied_json = r#"{
+  "snapshot": {
+    "equipped_items": {
+      "Boots": {
+        "raw_text": "Item Class: Boots\nRarity: Rare\nWind Tread\n--------\nItem Level: 24"
+      }
+    }
+  }
+}"#;
+        assert!(!is_poe_clipboard_item(copied_json));
+        assert!(parse_poe2_clipboard_item(copied_json, None).is_err());
+        assert!(parse_poe2_clipboard_any(copied_json, None).is_err());
+
+        // Also reject text with standalone separator but no valid PoE header in section 0/1
+        let fake_prose = "Hello world\n--------\nRarity: Rare\nSomething";
+        assert!(!is_poe_clipboard_item(fake_prose));
+        assert!(parse_poe2_clipboard_item(fake_prose, None).is_err());
+
+        // 2. Gem with PoE 2 unusable-item warning header in section 0 (name in sec 1, tags in sec 2)
+        let unusable_gem = r#"Classe do Item: Gemas de Habilidade
+Raridade: Gema
+Você não pode usar este item. Os efeitos serão ignorados.
+--------
+Emaranhar
+--------
+Magia, Área, Planta
+Nível: 8
+Custo: 22 de Mana
+--------
+Requisitos:
+Nível: 26
+--------
+Cria vinhas que desaceleram inimigos.
+"#;
+        match parse_poe2_clipboard_any(unusable_gem, None).unwrap() {
+            ParsedClipboardEntry::Gem(gem) => {
+                assert_eq!(gem.name, "Emaranhar");
+                assert_eq!(gem.level, Some(8));
+                assert_eq!(gem.tags, vec!["Magia", "Área", "Planta"]);
+                assert!(!gem.mods.iter().any(|m| m == "Emaranhar"));
+                assert!(!gem.mods.iter().any(|m| m.contains("Magia, Área")));
+                assert_eq!(gem.mods, vec!["Cria vinhas que desaceleram inimigos."]);
+            }
+            other => panic!("expected Gem, got {other:?}"),
+        }
+
+        // 3. Gem with unusable warning alone in section 0 and Item Class/Rarity in section 1
+        let warning_first_gem = r#"You cannot use this item. Its stats will be ignored
+--------
+Item Class: Skill Gems
+Rarity: Gem
+Entangle
+--------
+Spell, Area, Plant
+Level: 10
+--------
+Creates vines.
+"#;
+        assert!(is_poe_clipboard_item(warning_first_gem));
+        match parse_poe2_clipboard_any(warning_first_gem, None).unwrap() {
+            ParsedClipboardEntry::Gem(gem) => {
+                assert_eq!(gem.name, "Entangle");
+                assert_eq!(gem.level, Some(10));
+                assert_eq!(gem.tags, vec!["Spell", "Area", "Plant"]);
+                assert_eq!(gem.mods, vec!["Creates vines."]);
+            }
+            other => panic!("expected Gem, got {other:?}"),
+        }
+
+        // 4. Currency and Gems must NOT be equipped as gear even when slot_override is Some
+        let currency = "Item Class: Stackable Currency\nRarity: Currency\nExalted Orb\n--------\nStack Size: 1/20";
+        match parse_poe2_clipboard_any(currency, Some(GearSlot::Ring1)).unwrap() {
+            ParsedClipboardEntry::Other(st) => {
+                assert_eq!(st.category, "currency");
+                assert_eq!(st.slot, GearSlot::Unknown);
+            }
+            other => panic!("expected Other(currency), got {other:?}"),
+        }
+
+        let gem =
+            "Item Class: Skill Gems\nRarity: Gem\nEntangle\n--------\nSpell, Area, Plant\nLevel: 8";
+        match parse_poe2_clipboard_any(gem, Some(GearSlot::Weapon1)).unwrap() {
+            ParsedClipboardEntry::Gem(g) => assert_eq!(g.name, "Entangle"),
+            other => panic!("expected Gem, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ledger_patch_preserves_manual_completions_and_deduplicates_roadmap_ids() {
+        let snap = LiveCharacterSnapshot::default();
+        let mut ledger = CharacterLedger::new("JoaoPster");
+        ledger.passive_roadmap = vec![PassiveRecommendation {
+            id: "old-slug".to_string(),
+            name_pt: "Foco Arcano".to_string(),
+            name_en: "Arcane Focus".to_string(),
+            kind: "passive".to_string(),
+            reason: "Mana".to_string(),
+            priority: 1,
+            completed: true,
+        }];
+
+        apply_ledger_patch(
+            &mut ledger,
+            LedgerPatch {
+                passive_roadmap: Some(vec![
+                    PassiveRecommendation {
+                        id: "new-slug".to_string(),
+                        name_pt: "Foco Arcano".to_string(),
+                        name_en: "Arcane Focus".to_string(),
+                        kind: "passive".to_string(),
+                        reason: "Mana".to_string(),
+                        priority: 1,
+                        completed: false,
+                    },
+                    PassiveRecommendation {
+                        id: "dup-id".to_string(),
+                        name_pt: "No 1".to_string(),
+                        name_en: "Node 1".to_string(),
+                        kind: "passive".to_string(),
+                        reason: "r1".to_string(),
+                        priority: 2,
+                        completed: false,
+                    },
+                    PassiveRecommendation {
+                        id: "dup-id".to_string(),
+                        name_pt: "No 2".to_string(),
+                        name_en: "Node 2".to_string(),
+                        kind: "passive".to_string(),
+                        reason: "r2".to_string(),
+                        priority: 3,
+                        completed: false,
+                    },
+                ]),
+                ..Default::default()
+            },
+            &snap,
+        );
+
+        assert!(ledger.passive_roadmap[0].completed);
+        assert_eq!(ledger.passive_roadmap[1].id, "dup-id");
+        assert_eq!(ledger.passive_roadmap[2].id, "dup-id-2");
+    }
+
+    #[test]
+    fn legacy_pob2_data_source_deserializes_without_wiping_snapshot() {
+        use crate::models::DataSource;
+
+        let legacy_json = r#"{
+  "schema_version": 2,
+  "updated_at": "2026-12-26T12:00:00Z",
+  "character": {
+    "character_name": "LegacyExile",
+    "class_or_ascendancy": "Oracle",
+    "level": 42,
+    "current_area_code": null,
+    "current_scene_name": null,
+    "current_area_level": null,
+    "estimated_act": 3,
+    "deaths": 0,
+    "quest_passive_rewards": 2,
+    "respec_unallocations": 0,
+    "last_log_timestamp": null
+  },
+  "allocated_passives": {},
+  "equipped_items": {},
+  "active_sources": ["ClientLog", "Pob2"]
+}"#;
+        let parsed: LiveCharacterSnapshot = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(
+            parsed.character.character_name.as_deref(),
+            Some("LegacyExile")
+        );
+        assert_eq!(
+            parsed.active_sources,
+            vec![DataSource::ClientLog, DataSource::Unknown]
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_client_log_emits_ledger_updated_when_character_key_changes() {
+        use crate::api::CoreEvent;
+
+        let dir = tempdir().unwrap();
+        let log_path = dir.path().join("Client.txt");
+        std::fs::write(
+            &log_path,
+            "2026/12/29 12:00:00 100 1a2b [INFO Client 312] : NewExile (Druid) is now level 5\n",
+        )
+        .unwrap();
+
+        let paths = DiscoveredPaths {
+            client_log_path: Some(log_path.to_string_lossy().to_string()),
+            snapshot_file_path: dir.path().join("live.json").to_string_lossy().to_string(),
+            ledger_file_path: dir.path().join("ledger.json").to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let state = CoreState::new(
+            LiveCharacterSnapshot::default(),
+            paths,
+            "http://127.0.0.1:48721".to_string(),
+            "loopback".to_string(),
+        );
+        let mut rx = state.subscribe_events();
+
+        state.sync_client_log(true).await.unwrap();
+
+        let mut saw_ledger_for_new_exile = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let CoreEvent::LedgerUpdated(led) = ev {
+                if led.character_key == "NewExile" {
+                    saw_ledger_for_new_exile = true;
+                }
+            }
+        }
+        assert!(
+            saw_ledger_for_new_exile,
+            "expected CoreEvent::LedgerUpdated when character key transitioned from default to NewExile"
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_client_log_migrates_default_ledger_on_first_character_discovery() {
+        use crate::api::CoreEvent;
+        use crate::ledger::{load_ledger_store, ChatTurn};
+        use chrono::Utc;
+        use std::io::Write;
+
+        let dir = tempdir().unwrap();
+        let log_path = dir.path().join("Client.txt");
+        let ledger_path = dir.path().join("ledger.json");
+        std::fs::write(
+            &log_path,
+            "2026/12/29 12:00:00 100 1a2b [INFO Client 312] Generating level 1 area \"G1_1\" with seed 1\n",
+        )
+        .unwrap();
+
+        let paths = DiscoveredPaths {
+            client_log_path: Some(log_path.to_string_lossy().to_string()),
+            snapshot_file_path: dir.path().join("live.json").to_string_lossy().to_string(),
+            ledger_file_path: ledger_path.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let state = CoreState::new(
+            LiveCharacterSnapshot::default(),
+            paths,
+            "http://127.0.0.1:48721".to_string(),
+            "loopback".to_string(),
+        );
+
+        // Initial full scan before any level-up (character_name remains None -> key "default")
+        state.sync_client_log(true).await.unwrap();
+
+        // Player completes AI Build Setup under "default" before first level-up
+        {
+            let mut store = state.ledger_store.write().await;
+            let ledger = store.get_or_create_mut("default");
+            ledger.setup_completed = true;
+            ledger.archetype = "Poison Pathfinder".to_string();
+            ledger.passive_roadmap.push(PassiveRecommendation {
+                id: "arcane-focus".to_string(),
+                name_pt: "Foco Arcano".to_string(),
+                name_en: "Arcane Focus".to_string(),
+                kind: "passive".to_string(),
+                reason: "Mana regen".to_string(),
+                priority: 1,
+                completed: false,
+            });
+            ledger.chat_history.push(ChatTurn {
+                id: "u-1".to_string(),
+                role: "user".to_string(),
+                content: "Lock poison pathfinder".to_string(),
+                timestamp: Utc::now(),
+                suggested_paths: Vec::new(),
+            });
+        }
+        let _ = state.persist_and_emit_active_ledger().await;
+
+        let mut rx = state.subscribe_events();
+
+        // First live level-up discovers character name
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .unwrap();
+        writeln!(
+            f,
+            "2026/12/29 12:05:00 200 1a2b [INFO Client 312] : DiscoveredExile (Pathfinder) is now level 2"
+        )
+        .unwrap();
+        drop(f);
+
+        state.sync_client_log(false).await.unwrap();
+
+        // Verify in-memory migration
+        {
+            let store = state.ledger_store.read().await;
+            assert!(
+                !store.characters.contains_key("default"),
+                "default ledger should be removed after migration"
+            );
+            let migrated = store
+                .characters
+                .get("DiscoveredExile")
+                .expect("migrated ledger should exist under discovered character name");
+            assert_eq!(migrated.character_key, "DiscoveredExile");
+            assert!(migrated.setup_completed);
+            assert_eq!(migrated.archetype, "Poison Pathfinder");
+            assert_eq!(migrated.passive_roadmap.len(), 1);
+            assert_eq!(migrated.chat_history.len(), 1);
+        }
+
+        // Verify persisted ledger.json on disk
+        let persisted = load_ledger_store(&ledger_path);
+        assert!(!persisted.characters.contains_key("default"));
+        assert_eq!(
+            persisted
+                .characters
+                .get("DiscoveredExile")
+                .map(|l| l.archetype.as_str()),
+            Some("Poison Pathfinder")
+        );
+
+        // Verify broadcast events include migrated LedgerUpdated and populated LevelUpAlert
+        let mut saw_migrated_ledger = false;
+        let mut saw_level_alert_with_next = false;
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                CoreEvent::LedgerUpdated(led)
+                    if led.character_key == "DiscoveredExile"
+                        && led.setup_completed
+                        && led.archetype == "Poison Pathfinder" =>
+                {
+                    saw_migrated_ledger = true;
+                }
+                CoreEvent::LevelUpAlert(alert)
+                    if alert.level == Some(2)
+                        && alert.next_passive_pt.as_deref() == Some("Foco Arcano")
+                        && alert.next_passive_en.as_deref() == Some("Arcane Focus") =>
+                {
+                    saw_level_alert_with_next = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            saw_migrated_ledger,
+            "expected LedgerUpdated with migrated setup data"
+        );
+        assert!(
+            saw_level_alert_with_next,
+            "expected LevelUpAlert with next passive from migrated roadmap"
+        );
+    }
+
+    #[test]
+    fn private_temp_image_enforces_permissions_and_cleans_up_on_drop() {
+        use crate::store::PrivateTempImage;
+
+        let png_bytes = [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        let dir_path;
+        let file_path;
+        {
+            let guard = PrivateTempImage::create_with_bytes("png", &png_bytes).unwrap();
+            dir_path = guard.dir().to_path_buf();
+            file_path = guard.path().to_path_buf();
+            assert!(dir_path.is_dir());
+            assert!(file_path.is_file());
+            assert_eq!(std::fs::read(&file_path).unwrap(), png_bytes);
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let dir_mode = std::fs::metadata(&dir_path).unwrap().permissions().mode() & 0o777;
+                let file_mode = std::fs::metadata(&file_path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(dir_mode, 0o700);
+                assert_eq!(file_mode, 0o600);
+            }
+        }
+        assert!(!file_path.exists());
+        assert!(!dir_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_check_requires_unix_exec_bit() {
+        use crate::ai::is_executable_file;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let non_exec = dir.path().join("plain-file");
+        std::fs::write(&non_exec, b"hello").unwrap();
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable_file(&non_exec));
+
+        let exec = dir.path().join("run-me");
+        std::fs::write(&exec, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable_file(&exec));
+    }
+
+    #[test]
+    fn private_temp_dir_enforces_permissions_and_cleans_up_on_drop() {
+        use crate::store::PrivateTempDir;
+
+        let dir_path;
+        {
+            let guard = PrivateTempDir::create("cli").unwrap();
+            dir_path = guard.path().to_path_buf();
+            assert!(dir_path.is_dir());
+            assert_eq!(std::fs::read_dir(&dir_path).unwrap().count(), 0);
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let dir_mode = std::fs::metadata(&dir_path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(dir_mode, 0o700);
+            }
+        }
+        assert!(!dir_path.exists());
+    }
+
+    #[test]
+    fn windows_batch_arg_helpers_and_npm_cmd_shim_unwrapping() {
+        use crate::ai::{collapse_cli_arg_single_line, is_batch_script, resolve_npm_cmd_shim};
+
+        assert!(is_batch_script(std::path::Path::new("claude.cmd")));
+        assert!(is_batch_script(std::path::Path::new("CODEX.BAT")));
+        assert!(!is_batch_script(std::path::Path::new("agy.exe")));
+        assert!(!is_batch_script(std::path::Path::new("claude")));
+
+        let collapsed =
+            collapse_cli_arg_single_line("Line 1\r\n  Line 2\rLine 3\n\n{\"ok\": true}\n");
+        assert!(!collapsed.contains('\r'));
+        assert!(!collapsed.contains('\n'));
+        assert_eq!(collapsed, "Line 1 Line 2 Line 3 {\"ok\": true}");
+
+        // Standard npm cmd-shim unwraps cleanly to sibling node + target cli.js
+        let dir = tempdir().unwrap();
+        let js_path = dir
+            .path()
+            .join("node_modules/@anthropic-ai/claude-code/cli.js");
+        std::fs::create_dir_all(js_path.parent().unwrap()).unwrap();
+        std::fs::write(&js_path, b"console.log('ok');\n").unwrap();
+
+        let node_name = if cfg!(windows) { "node.exe" } else { "node" };
+        let fake_node = dir.path().join(node_name);
+        std::fs::write(&fake_node, b"#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let shim_path = dir.path().join("claude.cmd");
+        std::fs::write(
+            &shim_path,
+            concat!(
+                "@ECHO off\r\n",
+                "GOTO start\r\n",
+                ":find_dp0\r\n",
+                "SET dp0=%~dp0\r\n",
+                "EXIT /b\r\n",
+                ":start\r\n",
+                "SETLOCAL\r\n",
+                "CALL :find_dp0\r\n",
+                "IF EXIST \"%dp0%\\node.exe\" (\r\n",
+                "  SET \"_prog=%dp0%\\node.exe\"\r\n",
+                ") ELSE (\r\n",
+                "  SET \"_prog=node\"\r\n",
+                "  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n",
+                ")\r\n",
+                "endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n"
+            ),
+        )
+        .unwrap();
+
+        let (resolved_node, resolved_js) = resolve_npm_cmd_shim(&shim_path).unwrap();
+        assert_eq!(resolved_node, fake_node);
+        assert_eq!(resolved_js, js_path);
+
+        // Custom batch wrapper setting non-shim env vars must NOT be unwrapped
+        let custom_shim = dir.path().join("custom.cmd");
+        std::fs::write(
+            &custom_shim,
+            concat!(
+                "@ECHO off\r\n",
+                "SET CUSTOM_FLAG=1\r\n",
+                "node \"%~dp0\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n"
+            ),
+        )
+        .unwrap();
+        assert!(resolve_npm_cmd_shim(&custom_shim).is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cli_runners_isolate_cwd_pipe_stdin_and_stage_vision_images() {
+        use crate::ai::{
+            run_antigravity_cli_with_exe, run_claude_cli_with_exe, run_codex_cli_with_exe,
+        };
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let exiletome_tmp = std::fs::canonicalize(crate::discovery::default_exiletome_dir())
+            .unwrap_or_else(|_| crate::discovery::default_exiletome_dir())
+            .join("tmp");
+
+        // Prepare a screenshot outside ~/.exiletome/tmp/ alongside a sibling secret file
+        let src_dir = dir.path().join("outside");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(src_dir.join("secret.txt"), b"DO_NOT_EXPOSE").unwrap();
+        let src_img = src_dir.join("shot.png");
+        let png_bytes = [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        std::fs::write(&src_img, png_bytes).unwrap();
+
+        let make_mock = |name: &str, script: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, script).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+
+        let multi_sys = "System line 1\nSystem line 2\r\nReturn JSON.";
+        let multi_user = "User line A\nUser line B";
+
+        // 1. Mock claude: verify isolated CWD, single-line argv, and multi-line stdin
+        let mock_claude = make_mock(
+            "mock-claude",
+            r#"#!/bin/sh
+set -eu
+cwd="$(pwd)"
+entries="$(ls -A | tr '\n' ',')"
+for arg in "$@"; do
+  case "$arg" in
+    *"
+"*) echo "NEWLINE_IN_ARG" >&2; exit 2 ;;
+  esac
+done
+stdin_flat="$(cat | tr '\n' '~')"
+printf '{"is_error":false,"result":"CWD=%s|ENTRIES=%s|STDIN=%s"}\n' "$cwd" "$entries" "$stdin_flat"
+"#,
+        );
+
+        let claude_text =
+            run_claude_cli_with_exe(&mock_claude, "", multi_sys, multi_user, None, 10)
+                .await
+                .unwrap();
+        assert!(claude_text.contains(&format!("CWD={}", exiletome_tmp.display())));
+        assert!(claude_text.contains("|ENTRIES=|"));
+        assert!(claude_text.contains("STDIN=User line A~User line B"));
+
+        let claude_vision =
+            run_claude_cli_with_exe(&mock_claude, "", multi_sys, multi_user, Some(&src_img), 10)
+                .await
+                .unwrap();
+        assert!(claude_vision.contains(&format!("CWD={}", exiletome_tmp.display())));
+        assert!(claude_vision.contains("|ENTRIES=capture.png,|"));
+        assert!(!claude_vision.contains("secret.txt"));
+
+        // 2. Mock codex: verify isolated CWD, staged -i inside CWD, '-' arg, and multi-line stdin
+        let mock_codex = make_mock(
+            "mock-codex",
+            r#"#!/bin/sh
+set -eu
+cwd="$(pwd)"
+entries="$(ls -A | tr '\n' ',')"
+img_arg=""
+last_arg=""
+prev=""
+for arg in "$@"; do
+  case "$arg" in
+    *"
+"*) echo "NEWLINE_IN_ARG" >&2; exit 2 ;;
+  esac
+  if [ "$prev" = "-i" ]; then
+    img_arg="$arg"
+  fi
+  prev="$arg"
+  last_arg="$arg"
+done
+stdin_data="$(cat)"
+printf 'CWD=%s|ENTRIES=%s|IMG=%s|LAST=%s|STDIN=%s' "$cwd" "$entries" "$img_arg" "$last_arg" "$stdin_data"
+"#,
+        );
+
+        let codex_text = run_codex_cli_with_exe(&mock_codex, "", multi_sys, multi_user, None, 10)
+            .await
+            .unwrap();
+        assert!(codex_text.contains(&format!("CWD={}", exiletome_tmp.display())));
+        assert!(codex_text.contains("|ENTRIES=|"));
+        assert!(codex_text.contains("|LAST=-|"));
+        assert!(codex_text
+            .contains("System line 1\nSystem line 2\r\nReturn JSON.\n\nUser line A\nUser line B"));
+
+        let codex_vision =
+            run_codex_cli_with_exe(&mock_codex, "", multi_sys, multi_user, Some(&src_img), 10)
+                .await
+                .unwrap();
+        assert!(codex_vision.contains(&format!("CWD={}", exiletome_tmp.display())));
+        assert!(codex_vision.contains("|ENTRIES=capture.png,|"));
+        assert!(!codex_vision.contains("secret.txt"));
+        assert!(codex_vision.contains(&format!("|IMG={}", exiletome_tmp.display())));
+        assert!(codex_vision.contains("/capture.png|LAST=-|"));
+
+        // 3. Mock agy.cmd (batch-named fallback): verify isolated CWD + zero CR/LF in argv
+        let mock_agy_cmd = make_mock(
+            "mock-agy.cmd",
+            r#"#!/bin/sh
+set -eu
+cwd="$(pwd)"
+entries="$(ls -A | tr '\n' ',')"
+for arg in "$@"; do
+  case "$arg" in
+    *"
+"*) echo "NEWLINE_IN_ARG" >&2; exit 2 ;;
+  esac
+  if printf '%s' "$arg" | grep -q "$(printf '\r')"; then
+    echo "CR_IN_ARG" >&2; exit 3
+  fi
+done
+printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries"
+"#,
+        );
+
+        let agy_text =
+            run_antigravity_cli_with_exe(&mock_agy_cmd, "", multi_sys, multi_user, None, 10)
+                .await
+                .unwrap();
+        assert!(agy_text.contains(&format!("CWD={}", exiletome_tmp.display())));
+        assert!(agy_text.contains("|ENTRIES=|"));
+
+        let agy_vision = run_antigravity_cli_with_exe(
+            &mock_agy_cmd,
+            "",
+            multi_sys,
+            multi_user,
+            Some(&src_img),
+            10,
+        )
+        .await
+        .unwrap();
+        assert!(agy_vision.contains(&format!("CWD={}", exiletome_tmp.display())));
+        assert!(agy_vision.contains("|ENTRIES=capture.png,|"));
+        assert!(!agy_vision.contains("secret.txt"));
+
+        // Verify temporary isolated directories created for the mock CLI runs were cleaned up
+        let extract_cwd = |s: &str| {
+            let rest = s.split("CWD=").nth(1).unwrap();
+            rest.split('|').next().unwrap().to_string()
+        };
+        for out in [
+            &claude_text,
+            &claude_vision,
+            &codex_text,
+            &codex_vision,
+            &agy_text,
+            &agy_vision,
+        ] {
+            let cwd_path = std::path::PathBuf::from(extract_cwd(out));
+            assert!(
+                !cwd_path.exists(),
+                "expected temporary CLI workdir {} to be cleaned up on drop",
+                cwd_path.display()
+            );
+        }
     }
 }

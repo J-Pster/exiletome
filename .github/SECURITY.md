@@ -22,7 +22,7 @@ Instead, report vulnerabilities privately through GitHub's Private Vulnerability
 We especially welcome reports affecting:
 
 - **Embedded Local API (`crates/exiletome-core/src/api.rs`):** loopback bind enforcement, `Host` header DNS-rebinding checks, CORS / Origin / CSRF boundaries, and request body limits.
-- **PoB2 Importer (`crates/exiletome-core/src/pob2.rs`):** `pobb.in` host allowlist, redirect handling, and zip-bomb decompression limits.
+- **AI Engine & Secret Storage (`crates/exiletome-core/src/ai.rs`, `ledger.rs`):** `0600` local API key storage, HTTP redaction, CLI argument safety, and bounded multimodal image uploads (`12 MiB`).
 - **GGG OAuth 2.1 Client (`crates/exiletome-core/src/oauth.rs`):** PKCE S256 verifier/state handling, TTL enforcement, token exposure, and callback HTML escaping.
 - **Filesystem & Persistence (`build_planner.rs`, `store.rs`, `client_log.rs`):** path traversal containment, atomic temp-file writes, and bounded log reading.
 - **Tauri Desktop Shell (`apps/desktop/src-tauri`):** CSP, IPC capability scope, and external URL opener boundaries.

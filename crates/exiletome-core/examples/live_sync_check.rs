@@ -10,7 +10,8 @@ fn main() {
     println!("OS:                {}", paths.os);
     println!("Client.txt:        {:?}", paths.client_log_path);
     println!("BuildPlanner dir:  {:?}", paths.build_planner_dir);
-    println!("PoB2 Builds dir:   {:?}", paths.pob2_builds_dir);
+    println!("Ledger JSON:       {}", paths.ledger_file_path);
+    println!("AI Config JSON:    {}", paths.ai_config_path);
     println!("Snapshot JSON:     {}", paths.snapshot_file_path);
 
     let Some(log_path) = paths.client_log_path.as_deref() else {

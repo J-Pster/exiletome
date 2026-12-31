@@ -2,15 +2,25 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import {
-  BuildPlannerFileEntry,
+  AiConfigUpdate,
+  AiProviderKind,
+  AiPublicStatus,
+  AiTestResult,
+  BuildPathOption,
+  CaptureMode,
+  CapturedGem,
+  CharacterLedger,
   EquippedItem,
+  EvaluatedDrop,
+  LevelUpAlertPayload,
   LiveCharacterSnapshot,
+  OverlayMode,
   RuntimeStatus,
 } from './types';
 
 export const LOCAL_API_BASE = 'http://127.0.0.1:48721';
 
-function isTauriRuntime(): boolean {
+export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
@@ -20,14 +30,15 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   const text = await resp.text();
-  let data: any = null;
+  let data: unknown = null;
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
     data = null;
   }
   if (!resp.ok) {
-    throw new Error(data?.error || text || `HTTP ${resp.status}`);
+    const errObj = data as { error?: string } | null;
+    throw new Error(errObj?.error || text || `HTTP ${resp.status}`);
   }
   return data as T;
 }
@@ -69,6 +80,13 @@ export async function fetchSnapshot(): Promise<LiveCharacterSnapshot> {
   return apiJson<LiveCharacterSnapshot>('/api/snapshot');
 }
 
+export async function fetchLedger(): Promise<CharacterLedger> {
+  if (isTauriRuntime()) {
+    return invoke<CharacterLedger>('get_ledger');
+  }
+  return apiJson<CharacterLedger>('/api/ledger');
+}
+
 export async function syncClientLogNow(): Promise<LiveCharacterSnapshot> {
   if (isTauriRuntime()) {
     return invoke<LiveCharacterSnapshot>('sync_client_log_now');
@@ -87,15 +105,35 @@ export async function setClipboardWatcher(enabled: boolean): Promise<boolean> {
   return enabled;
 }
 
+export async function setCaptureMode(mode: CaptureMode): Promise<CaptureMode> {
+  if (isTauriRuntime()) {
+    return invoke<CaptureMode>('set_capture_mode', { mode });
+  }
+  const res = await apiJson<{ mode: CaptureMode }>('/api/capture/mode', {
+    method: 'POST',
+    body: JSON.stringify({ mode }),
+  });
+  return res.mode;
+}
+
 export async function captureClipboardItem(
   rawText: string,
   slotOverride?: string,
-): Promise<{ slot: string; item: EquippedItem }> {
+  mode?: CaptureMode,
+): Promise<{
+  kind: 'equipment' | 'gem' | 'evaluated';
+  slot?: string;
+  item?: EquippedItem;
+  gem?: CapturedGem;
+  evaluation?: EvaluatedDrop;
+  ledger?: CharacterLedger;
+}> {
   return apiJson('/api/capture/clipboard', {
     method: 'POST',
     body: JSON.stringify({
       raw_text: rawText,
       slot_override: slotOverride || null,
+      mode: mode || null,
     }),
   });
 }
@@ -104,22 +142,8 @@ export async function removeEquippedItem(slot: string): Promise<void> {
   await apiJson(`/api/loadout/item/${encodeURIComponent(slot)}`, { method: 'DELETE' });
 }
 
-export async function importPob2(input: string): Promise<{
-  items_imported: number;
-  skill_groups_imported: number;
-  snapshot: LiveCharacterSnapshot;
-}> {
-  return apiJson('/api/import/pob2', {
-    method: 'POST',
-    body: JSON.stringify({ input }),
-  });
-}
-
-export async function listBuildPlannerFiles(): Promise<{
-  directory: string | null;
-  files: BuildPlannerFileEntry[];
-}> {
-  return apiJson('/api/build-planner');
+export async function removeCapturedGem(gemId: string): Promise<void> {
+  await apiJson(`/api/loadout/gem/${encodeURIComponent(gemId)}`, { method: 'DELETE' });
 }
 
 export async function exportBuildPlanner(buildName?: string): Promise<{
@@ -133,37 +157,138 @@ export async function exportBuildPlanner(buildName?: string): Promise<{
   });
 }
 
-const ALLOWED_EXTERNAL_HOSTS = new Set([
-  'pathofbuilding.community',
-  'www.pathofbuilding.community',
-  'pobb.in',
+/* ==================== AI Provider & Ledger API ==================== */
+
+export async function fetchAiStatus(): Promise<AiPublicStatus> {
+  return apiJson<AiPublicStatus>('/api/ai/status');
+}
+
+export async function updateAiConfig(update: AiConfigUpdate): Promise<AiPublicStatus> {
+  return apiJson<AiPublicStatus>('/api/ai/config', {
+    method: 'POST',
+    body: JSON.stringify(update),
+  });
+}
+
+export async function launchCliLogin(
+  provider: AiProviderKind,
+): Promise<{ started: boolean; message: string }> {
+  return apiJson('/api/ai/cli-login', {
+    method: 'POST',
+    body: JSON.stringify({ provider }),
+  });
+}
+
+export async function testAiConnection(): Promise<AiTestResult> {
+  return apiJson<AiTestResult>('/api/ai/test', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function sendStrategistChat(
+  message: string,
+  isInitialSetup = false,
+): Promise<{
+  reply: string;
+  suggested_paths: BuildPathOption[];
+  ready_to_lock: boolean;
+  ledger: CharacterLedger;
+}> {
+  return apiJson('/api/ledger/chat', {
+    method: 'POST',
+    body: JSON.stringify({ message, is_initial_setup: isInitialSetup }),
+  });
+}
+
+export async function resetCharacterLedger(): Promise<CharacterLedger> {
+  return apiJson<CharacterLedger>('/api/ledger/reset', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function toggleLedgerPassive(passiveId: string): Promise<CharacterLedger> {
+  return apiJson<CharacterLedger>(
+    `/api/ledger/passive/${encodeURIComponent(passiveId)}/toggle`,
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+  );
+}
+
+export async function equipTriageDrop(
+  evalId: string,
+  slotOverride?: string,
+): Promise<{ snapshot: LiveCharacterSnapshot; ledger: CharacterLedger }> {
+  return apiJson(`/api/ledger/triage/${encodeURIComponent(evalId)}/equip`, {
+    method: 'POST',
+    body: JSON.stringify({ slot_override: slotOverride || null }),
+  });
+}
+
+export async function deleteTriageDrop(evalId: string): Promise<CharacterLedger> {
+  return apiJson<CharacterLedger>(`/api/ledger/triage/${encodeURIComponent(evalId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function evaluateVisionImageBase64(
+  imageBase64: string,
+  mimeType: string,
+): Promise<{ evaluation: EvaluatedDrop; ledger: CharacterLedger }> {
+  return apiJson('/api/ai/evaluate-image', {
+    method: 'POST',
+    body: JSON.stringify({ image_base64: imageBase64, mime_type: mimeType }),
+  });
+}
+
+/* ==================== Overlay HUD & Passive Screen Scan ==================== */
+
+export async function openOverlayWindow(mode: OverlayMode): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke('open_overlay_window', { mode });
+  }
+}
+
+export async function closeOverlayWindow(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke('close_overlay_window');
+  }
+}
+
+export async function scanScreenNow(): Promise<EvaluatedDrop> {
+  if (isTauriRuntime()) {
+    return invoke<EvaluatedDrop>('scan_screen_now');
+  }
+  throw new Error('Passive Screen Scan requires the ExileTome Desktop app.');
+}
+
+const ALLOWED_EXTERNAL_HOSTS = new Set<string>([
+  'antigravity.google',
+  'code.claude.com',
+  'chatgpt.com',
+  'aistudio.google.com',
+  'console.anthropic.com',
+  'platform.openai.com',
 ]);
 
 export async function openExternalUrl(url: string): Promise<void> {
-  const trimmed = url.trim();
   let parsed: URL;
   try {
-    parsed = new URL(trimmed);
+    parsed = new URL(url.trim());
   } catch {
     throw new Error('Invalid external URL');
   }
-  if (parsed.protocol !== 'https:') {
-    throw new Error('Only HTTPS external URLs are allowed');
+  if (parsed.protocol !== 'https:' || !ALLOWED_EXTERNAL_HOSTS.has(parsed.hostname)) {
+    throw new Error('Untrusted external URL');
   }
-  if (parsed.username || parsed.password) {
-    throw new Error('External URL must not contain credentials');
-  }
-  if (parsed.port && parsed.port !== '443') {
-    throw new Error('Unsupported port in external URL');
-  }
-  if (!ALLOWED_EXTERNAL_HOSTS.has(parsed.hostname.toLowerCase())) {
-    throw new Error(`Untrusted external host: ${parsed.hostname}`);
-  }
-  const safeUrl = parsed.toString();
+  const safeHref = parsed.toString();
   if (isTauriRuntime()) {
-    await openUrl(safeUrl);
+    await openUrl(safeHref);
   } else {
-    window.open(safeUrl, '_blank', 'noopener,noreferrer');
+    window.open(safeHref, '_blank', 'noopener,noreferrer');
   }
 }
 
@@ -175,36 +300,41 @@ export async function copyToClipboard(text: string): Promise<void> {
   await navigator.clipboard.writeText(text);
 }
 
-export function subscribeLiveEvents(
-  onSnapshot: (snap: LiveCharacterSnapshot) => void,
-  onClipboardCaptured: (info: { slot: string; name: string }) => void,
-  onStatus: (status: RuntimeStatus) => void,
-): () => void {
+export interface LiveEventHandlers {
+  onSnapshot: (snap: LiveCharacterSnapshot) => void;
+  onStatus: (status: RuntimeStatus) => void;
+  onLedger: (ledger: CharacterLedger) => void;
+  onClipboardCaptured?: (info: { slot: string; name: string }) => void;
+  onEvaluatingDrop?: (info: { name: string; category: string }) => void;
+  onDropEvaluated?: (evalDrop: EvaluatedDrop) => void;
+  onLevelUpAlert?: (alert: LevelUpAlertPayload) => void;
+  onAiError?: (info: { error: string }) => void;
+}
+
+export function subscribeLiveEvents(handlers: LiveEventHandlers): () => void {
   if (!isTauriRuntime()) return () => {};
 
   let disposed = false;
   const unlisteners: Array<() => void> = [];
 
-  listen<LiveCharacterSnapshot>('exiletome://snapshot-updated', (e) => {
-    if (!disposed) onSnapshot(e.payload);
-  }).then((un) => {
-    if (disposed) un();
-    else unlisteners.push(un);
-  });
+  const bind = <T,>(event: string, cb?: (payload: T) => void) => {
+    if (!cb) return;
+    listen<T>(event, (e) => {
+      if (!disposed) cb(e.payload);
+    }).then((un) => {
+      if (disposed) un();
+      else unlisteners.push(un);
+    });
+  };
 
-  listen<RuntimeStatus>('exiletome://status-updated', (e) => {
-    if (!disposed) onStatus(e.payload);
-  }).then((un) => {
-    if (disposed) un();
-    else unlisteners.push(un);
-  });
-
-  listen<{ slot: string; name: string }>('exiletome://clipboard-captured', (e) => {
-    if (!disposed) onClipboardCaptured(e.payload);
-  }).then((un) => {
-    if (disposed) un();
-    else unlisteners.push(un);
-  });
+  bind<LiveCharacterSnapshot>('exiletome://snapshot-updated', handlers.onSnapshot);
+  bind<RuntimeStatus>('exiletome://status-updated', handlers.onStatus);
+  bind<CharacterLedger>('exiletome://ledger-updated', handlers.onLedger);
+  bind<{ slot: string; name: string }>('exiletome://clipboard-captured', handlers.onClipboardCaptured);
+  bind<{ name: string; category: string }>('exiletome://evaluating-drop', handlers.onEvaluatingDrop);
+  bind<EvaluatedDrop>('exiletome://drop-evaluated', handlers.onDropEvaluated);
+  bind<LevelUpAlertPayload>('exiletome://level-up-alert', handlers.onLevelUpAlert);
+  bind<{ error: string }>('exiletome://ai-error', handlers.onAiError);
 
   return () => {
     disposed = true;

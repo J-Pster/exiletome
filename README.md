@@ -4,9 +4,9 @@
   <br />
   <br />
 
-**Local-First, Anti-Ban Path of Exile 2 Companion & Character Telemetry Suite.**
+**Local-First, Anti-Ban Path of Exile 2 AI Build Strategist & Overlay Companion.**
 <br />
-Real-time passive tree reconstruction, official item clipboard capture, Path of Building 2 sync, native `.build` export, and an embedded Rust Local API — packaged as a single cross-platform desktop app.
+Real-time `Client.txt` passive & level tracking, universal `Ctrl+C` gear/gem/drop capture, persistent AI Build Ledger (Antigravity, Claude, ChatGPT), dual-mode Overlay / 2nd-Monitor HUD, and read-only controller screen scan — packaged as a single cross-platform desktop app.
 
   <br />
 
@@ -20,19 +20,21 @@ Real-time passive tree reconstruction, official item clipboard capture, Path of 
 
 ---
 
-> **Strict Anti-Ban & GGG ToS Guarantee:** ExileTome is engineered from first principles to be **100% compliant with Grinding Gear Games' Terms of Service**. It **never** reads game process memory, **never** patches or hooks client binaries, **never** sniffs network packets, **never** hijacks `POESESSID` cookies, and **never** automates gameplay inputs. Every single data channel uses official or sanctioned local interfaces. See [AGENTS.md](./AGENTS.md) and [ARCHITECTURE.md](./docs/ARCHITECTURE.md).
+> **Strict Anti-Ban & GGG ToS Guarantee:** ExileTome is engineered from first principles to be **100% compliant with Grinding Gear Games' Terms of Service**. It **never** reads game process memory, **never** patches or hooks client binaries, **never** sniffs network packets, **never** hijacks `POESESSID` cookies, and **never** injects synthetic keyboard/mouse/gamepad inputs into the game. Every single data channel uses official or read-only local interfaces. See [AGENTS.md](./AGENTS.md) and [ARCHITECTURE.md](./docs/ARCHITECTURE.md).
 
 ## Core Capabilities
 
 | Domain | What it does |
 | :--- | :--- |
 | **Live `Client.txt` Watcher** | Auto-discovers PoE 2 `logs/Client.txt` across Linux Steam/Proton (`2694490`), Windows, and macOS. Incrementally tails level-ups, zone/act transitions, quest passive rewards, deaths, and exact allocated/respecced passive & ascendancy nodes in **EN** and **PT-BR** (with chat-spoofing protection). |
-| **Official `Ctrl+C` Item Capture** | Opt-in passive clipboard watcher and manual paste box parsing EN & PT-BR PoE 2 `Ctrl+C` / `Ctrl+Alt+C` item tooltips with automatic slot inference (`Weapon`, `Offhand`, `Helmet`, `Body Armour`, `Gloves`, `Boots`, `Amulet`, `Ring 1/2`, `Belt`, `Flasks`, `Charm`). |
-| **Path of Building 2 Importer** | Imports allowlisted `https://pobb.in/<id>` links, base64url + zlib share codes (with 8 MiB zip-bomb bounds), and raw PoB2 XML (respecting `activeItemSet` and `activeSkillSet`). |
-| **Official GGG OAuth 2.1 (PKCE)** | Built-in RFC 7636 PKCE (`S256`) authorization client targeting `https://api.pathofexile.com/character/poe2` (`account:characters` scope) with a ready-to-copy client registration template for `oauth@grindinggear.com`. |
+| **Universal `Ctrl+C` Capture (`Equip` & `Evaluate`)** | Opt-in passive clipboard watcher and paste modal supporting **Equipment**, **Skill/Spirit/Support/Uncut Gems**, and **Loot Drops** (Currency, Runes, Waystones, Relics) in EN & PT-BR. Switch between `Equip` (populate your loadout) and `Evaluate` (instant AI `UPGRADE / CRAFT / KEEP / SELL` verdict with 1-click `Equip`). |
+| **Multi-Provider AI Build Strategist** | Guided 3-step build setup and live consultation supporting **Subscription CLIs** (`Antigravity agy`, `Claude Code claude`, `Codex/ChatGPT codex`) and **Direct API Keys** (`Gemini API`, `Anthropic Claude API`, `OpenAI API`) stored locally (`0600` permissions, redacted on HTTP reads). |
+| **Persistent Build Ledger** | Stores your character's long-term build memory in `~/.exiletome/ledger.json`: archetype, goal, ordered `passive_roadmap` (auto-checked off when `Client.txt` detects allocation), slot upgrade priorities, gem targets, strategic decisions, drop triage queue, and chat history. |
+| **Dual-Mode Overlay & 2nd-Monitor HUD** | Toggle between an **Always-on-Top Borderless Overlay** (single monitor or Sunshine/Moonlight streaming) and a **Movable 2nd-Monitor Dock HUD** showing your next recommended passive (with live level-up alerts), latest AI drop verdict, and capture controls. |
+| **Controller / Gamepad Screen Scan** | 100% read-only gamepad listener (`LB+RB+Y/△` passive screen scan via Multimodal AI Vision; `LB+RB+X/□` toggle Overlay HUD) plus `Ctrl+V` / screenshot upload so controller players can evaluate hovered items without keyboard `Ctrl+C` or game input injection. |
 | **Native `BuildPlanner/` `.build`** | Lists and atomically exports Path of Exile 2's native in-game `.build` JSON format directly into `Documents/My Games/Path of Exile 2/BuildPlanner/`. |
-| **Embedded Rust Local API** | Loopback HTTP/JSON server (`http://127.0.0.1:48721`) bundled inside the desktop binary — secured with `Host` DNS-rebinding guards, strict CORS/Origin checks, atomic snapshot writes (`~/.exiletome/live-character.json`), and ready for LAN mobile companion pairing. |
-| **Bilingual Dual-Label UI** | Warm **Obsidian Tome & Brass** interface defaulting to English (`en`) with an instant `pt-BR` toggle that renders canonical English game terms beneath localized labels. |
+| **Embedded Rust Local API** | Loopback HTTP/JSON server (`http://127.0.0.1:48721`) bundled inside the desktop binary — secured with `Host` DNS-rebinding guards, strict CORS/Origin checks, and atomic file persistence (`~/.exiletome/`). |
+| **Bilingual Dual-Label UI** | High-contrast **Obsidian Tome & Brass** interface (`#0F1115`) with instant `PT-BR` / `EN` switching and canonical English game terms shown alongside localized labels. |
 | **Mobile Companion (Parked v1)** | Offline-first Expo React Native companion in [`apps/mobile`](./apps/mobile) featuring an Uncut Gem Oracle, verified PoE2DB support tiers, campaign reward checklists, and future Desktop API sync. |
 
 ## Architecture
@@ -41,29 +43,29 @@ Real-time passive tree reconstruction, official item clipboard capture, Path of 
 flowchart LR
   subgraph PoE2["Sanctioned PoE 2 Channels (100% ToS-Safe)"]
     LOG["logs/Client.txt (Read-Only)"]
-    CLIP["User Ctrl+C Item Tooltip"]
-    POB["pobb.in / PoB2 XML"]
-    OAUTH["Official GGG OAuth 2.1 API"]
+    CLIP["User Ctrl+C Tooltip (Gear, Gems, Drops)"]
+    VIS["Passive Screen Scan / Screenshot (Gamepad & Vision)"]
     BP["BuildPlanner/*.build"]
   end
 
   subgraph Core["exiletome-core (Rust)"]
     PARSE["Parsers & Path Discovery"]
-    STORE["Atomic Snapshot Store<br/>~/.exiletome/live-character.json"]
+    STORE["Atomic Stores<br/>~/.exiletome/live-character.json & ledger.json"]
+    AI["Multi-Provider AI Engine<br/>agy / claude / codex CLIs + API Keys"]
     API["Embedded Axum Local API<br/>127.0.0.1:48721"]
   end
 
   subgraph Clients["Clients"]
-    DESK["Tauri v2 Desktop App<br/>Linux · Windows · macOS"]
+    DESK["Tauri v2 Desktop App + Dual-Mode Overlay HUD<br/>Linux · Windows · macOS"]
     MOB["Expo Mobile Companion<br/>(Future LAN Sync)"]
   end
 
   LOG --> PARSE
   CLIP --> PARSE
-  POB --> PARSE
-  OAUTH --> PARSE
+  VIS --> AI
   PARSE --> STORE
-  PARSE --> API
+  STORE <--> AI
+  AI <--> API
   API <--> BP
   API <--> DESK
   API -. "Opt-in LAN Sync" .-> MOB
@@ -76,9 +78,9 @@ For full security boundaries, lock ordering, and parser contracts, read [docs/AR
 ```text
 exiletome/
 ├── crates/
-│   └── exiletome-core/       Pure Rust core parsers, Steam/Proton/OS discovery, atomic store, Axum Local API
+│   └── exiletome-core/       Pure Rust core parsers, persistent Build Ledger, multi-provider AI engine, Axum Local API
 ├── apps/
-│   ├── desktop/              Tauri v2 + React 19 + Vite + TypeScript native desktop app
+│   ├── desktop/              Tauri v2 + React 19 + Vite + TypeScript Desktop app + Dual-Mode Overlay HUD
 │   └── mobile/               Expo + React Native offline-first companion (parked for desktop-first focus)
 ├── assets/                   Repository banner & brand artwork
 ├── docs/                     Architecture & installation guides
@@ -130,14 +132,17 @@ ExileTome auto-discovers PoE 2 across Steam libraries (`libraryfolders.vdf`), Pr
 | Method | Endpoint | Purpose |
 | :--- | :--- | :--- |
 | `GET` | `/health` | Service liveness & `anti_ban_compliant` status |
-| `GET` | `/api/status` | Discovered paths, watcher states, and OAuth configuration |
+| `GET` | `/api/status` | Discovered paths, watcher, capture mode, overlay & gamepad state |
 | `GET` | `/api/snapshot` | Full live character snapshot JSON (passives, gear, gems, recent events) |
-| `POST` | `/api/sync/client-log` | Trigger immediate incremental `Client.txt` sync |
-| `POST` | `/api/capture/clipboard` | Parse and store an official `Ctrl+C` PoE 2 item tooltip |
-| `DELETE` | `/api/loadout/item/{slot}` | Remove an equipped item from a slot |
-| `POST` | `/api/import/pob2` | Import `pobb.in` link, base64url share code, or PoB2 XML |
+| `POST` | `/api/sync/client-log` | Trigger immediate incremental `Client.txt` sync + Ledger reconciliation |
+| `POST` | `/api/capture/mode` | Switch universal capture mode (`equip` or `evaluate`) |
+| `POST` | `/api/capture/clipboard` | Parse & equip gear/gems or run AI Drop Triage evaluation |
+| `DELETE` | `/api/loadout/item/{slot}` · `/gem/{id}` | Remove an equipped item or captured gem |
+| `GET` / `POST` | `/api/ai/status` · `/config` · `/cli-login` · `/test` | Configure subscription CLIs or API keys (redacted reads) and test provider connectivity |
+| `POST` | `/api/ai/evaluate-image` | Multimodal Vision evaluation of a pasted/uploaded PoE 2 tooltip screenshot |
+| `GET` / `POST` | `/api/ledger` · `/chat` · `/reset` | Read/reset persistent Build Ledger and consult the AI Build Strategist |
+| `POST` / `DELETE` | `/api/ledger/passive/{id}/toggle` · `/triage/{id}[/equip]` | Toggle passive roadmap nodes, equip evaluated drops in 1 click, or dismiss triage items |
 | `GET` / `POST` | `/api/build-planner` · `/export` | List or export native `.build` files in `BuildPlanner/` |
-| `GET` / `POST` | `/api/oauth/*` | Official GGG OAuth 2.1 PKCE setup, callback, character list, and sync |
 
 ## Root Scripts
 
@@ -155,13 +160,13 @@ ExileTome auto-discovers PoE 2 across Steam libraries (`libraryfolders.vdf`), Pr
 
 ## Roadmap
 
-- [x] `exiletome-core` Rust parsers (`Client.txt`, `Ctrl+C`, PoB2, GGG OAuth 2.1 PKCE, `.build`)
-- [x] Tauri v2 Desktop app with embedded Axum Local API and Obsidian Tome UI (`EN` / `PT-BR`)
+- [x] `exiletome-core` Rust parsers (`Client.txt`, universal `Ctrl+C` gear/gems/drops, `.build`)
+- [x] Multi-provider AI Build Strategist (`agy`/`claude`/`codex` CLIs + Gemini/Anthropic/OpenAI API keys) & Persistent Build Ledger
+- [x] Dual-mode Always-on-Top Overlay / 2nd-Monitor Dock HUD & read-only Gamepad Screen Scan
 - [x] Linux `.deb` native packaging & automated GitHub Actions CI + release pipeline
 - [ ] Opt-in authenticated LAN pairing between Desktop Local API and Mobile Companion (`apps/mobile`)
-- [ ] Visual Passive Skill Tree diff & build comparison overlay inside Desktop
-- [ ] Official registered GGG OAuth 2.1 public client ID for one-click character sync
-- [ ] Multi-character & multi-build switcher
+- [ ] Official registered GGG OAuth 2.1 public client ID once GGG re-opens developer applications
+- [ ] Multi-character switcher inside the persistent Build Ledger
 
 ## Contributing, Security & License
 

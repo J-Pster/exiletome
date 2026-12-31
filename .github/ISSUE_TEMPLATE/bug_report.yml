@@ -24,7 +24,7 @@ body:
       description: Minimal steps to reproduce the issue (include sample `Client.txt` line or `Ctrl+C` item tooltip if parser-related).
       placeholder: |
         1. Open ExileTome Desktop
-        2. Copy item with Ctrl+C in PoE 2 (or paste PoB2 code)
+        2. Copy item or gem with Ctrl+C in PoE 2 (or trigger Screen Scan)
         3. Observe error or wrong slot assignment
     validations:
       required: true
@@ -44,7 +44,8 @@ body:
       options:
         - Client.txt Watcher & Passive Tree Parser
         - Ctrl+C Item Clipboard Parser
-        - Path of Building 2 Importer (pobb.in / XML)
+        - AI Build Strategist & Persistent Ledger
+        - Dual-Mode Overlay HUD & Controller Screen Scan
         - Official GGG OAuth 2.1 Sync
         - Native BuildPlanner (.build) Export
         - Embedded Rust Local API (127.0.0.1:48721)

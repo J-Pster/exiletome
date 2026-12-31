@@ -1,14 +1,21 @@
 import { useMemo, useState } from 'react';
 import {
+  Camera,
+  Check,
   ClipboardCopy,
   ClipboardPaste,
+  Gem,
   Radio,
+  Scale,
   Swords,
   Trash2,
-  Upload,
+  X,
 } from 'lucide-react';
 import { SLOT_LABELS, UI_COPY } from '../i18n';
 import {
+  CaptureMode,
+  CharacterLedger,
+  DropVerdict,
   EquippedItem,
   GearSlot,
   Language,
@@ -19,25 +26,50 @@ import {
 interface EquipmentPaperdollProps {
   lang: Language;
   snapshot: LiveCharacterSnapshot;
+  ledger: CharacterLedger | null;
   status: RuntimeStatus | null;
   busy: boolean;
+  evaluatingLabel: string | null;
   onToggleCtrlCWatcher: () => void;
-  onOpenPob2: () => void;
+  onChangeCaptureMode: (mode: CaptureMode) => void;
+  onScanScreen: () => void;
   onOpenManualPaste: (slot?: GearSlot) => void;
   onRemoveItem: (slot: GearSlot) => void;
+  onRemoveGem: (gemId: string) => void;
+  onEquipTriage: (evalId: string) => void;
+  onDeleteTriage: (evalId: string) => void;
 }
 
 const LOWER_SLOTS: GearSlot[] = ['Boots', 'LifeFlask', 'ManaFlask', 'Charm'];
 
+function verdictClass(verdict: DropVerdict): string {
+  switch (verdict) {
+    case 'UPGRADE':
+      return 'verdict-upgrade';
+    case 'CRAFT':
+      return 'verdict-craft';
+    case 'KEEP':
+      return 'verdict-keep';
+    case 'SELL':
+      return 'verdict-sell';
+  }
+}
+
 export function EquipmentPaperdoll({
   lang,
   snapshot,
+  ledger,
   status,
   busy,
+  evaluatingLabel,
   onToggleCtrlCWatcher,
-  onOpenPob2,
+  onChangeCaptureMode,
+  onScanScreen,
   onOpenManualPaste,
   onRemoveItem,
+  onRemoveGem,
+  onEquipTriage,
+  onDeleteTriage,
 }: EquipmentPaperdollProps) {
   const t = UI_COPY[lang];
   const [weaponSet, setWeaponSet] = useState<1 | 2>(1);
@@ -59,9 +91,12 @@ export function EquipmentPaperdoll({
   );
 
   const ctrlCActive = Boolean(status?.clipboard_watcher_enabled);
+  const captureMode: CaptureMode = status?.capture_mode ?? 'equip';
   const equippedCount = [...mainGridSlots, ...LOWER_SLOTS].filter((s) =>
     Boolean(snapshot.equipped_items[s]),
   ).length;
+  const gems = snapshot.captured_gems ?? [];
+  const triageItems = ledger?.triage_items ?? [];
 
   const handleWeaponSetChange = (nextSet: 1 | 2) => {
     setWeaponSet(nextSet);
@@ -77,11 +112,10 @@ export function EquipmentPaperdoll({
     });
   };
 
-  // Auto-select first populated item for immediate inspection if user hasn't picked a slot
   const activeSlot: GearSlot | null = useMemo(() => {
     if (selectedSlot) return selectedSlot;
-    const firstFilled = [...mainGridSlots, ...LOWER_SLOTS, 'Jewel' as GearSlot].find(
-      (s) => Boolean(snapshot.equipped_items[s]),
+    const firstFilled = [...mainGridSlots, ...LOWER_SLOTS, 'Jewel' as GearSlot].find((s) =>
+      Boolean(snapshot.equipped_items[s]),
     );
     return firstFilled ?? null;
   }, [selectedSlot, mainGridSlots, snapshot.equipped_items]);
@@ -135,110 +169,213 @@ export function EquipmentPaperdoll({
     );
   };
 
+  const cueText = evaluatingLabel
+    ? `${t.toasts.evaluating} (${evaluatingLabel})`
+    : captureMode === 'evaluate'
+      ? t.gear.ctrlCHintEvaluate
+      : t.gear.ctrlCHintEquip;
+
   return (
     <div className="sheet-grid">
-      {/* Left: Spatial PoE 2 Equipment Paperdoll */}
-      <section className="panel" aria-label={t.nav.character}>
-        <div className="panel-head">
-          <div className="panel-title">
-            <Swords size={16} strokeWidth={1.75} aria-hidden="true" />
-            <span>{lang === 'en' ? 'Equipment' : 'Equipamentos'}</span>
-            <span className="count-muted">{equippedCount}/13</span>
-          </div>
+      {/* Left: Spatial PoE 2 Equipment Paperdoll + AI Drop Triage */}
+      <div className="sheet-col">
+        <section className="panel" aria-label={t.nav.character}>
+          <div className="panel-head">
+            <div className="panel-title">
+              <Swords size={16} strokeWidth={1.75} aria-hidden="true" />
+              <span>{lang === 'en' ? 'Equipment' : 'Equipamentos'}</span>
+              <span className="count-muted">{equippedCount}/13</span>
+            </div>
 
-          <div className="lang-toggle" role="group" aria-label="Weapon Set">
-            <button
-              type="button"
-              className={weaponSet === 1 ? 'active' : ''}
-              onClick={() => handleWeaponSetChange(1)}
-            >
-              {t.character.weaponSet1}
-            </button>
-            <button
-              type="button"
-              className={weaponSet === 2 ? 'active' : ''}
-              onClick={() => handleWeaponSetChange(2)}
-            >
-              {t.character.weaponSet2}
-            </button>
-          </div>
-        </div>
-
-        {/* Instant local gear capture: Ctrl+C auto-watcher, PoB2 import, and manual paste */}
-        <div className="sync-bar">
-          <div className="sync-bar-primary">
-            <button
-              type="button"
-              className={`btn btn-sm btn-stack ${ctrlCActive ? 'btn-ok' : 'btn-primary'}`}
-              aria-pressed={ctrlCActive}
-              onClick={onToggleCtrlCWatcher}
-            >
-              <span
-                className={`btn-stack-layer${ctrlCActive ? ' is-hidden' : ''}`}
-                aria-hidden={ctrlCActive || undefined}
+            <div className="lang-toggle" role="group" aria-label="Weapon Set">
+              <button
+                type="button"
+                className={weaponSet === 1 ? 'active' : ''}
+                onClick={() => handleWeaponSetChange(1)}
               >
-                <ClipboardCopy size={14} strokeWidth={1.75} aria-hidden="true" />
-                <span>{t.gear.captureCtrlC}</span>
-              </span>
-              <span
-                className={`btn-stack-layer${ctrlCActive ? '' : ' is-hidden'}`}
-                aria-hidden={!ctrlCActive || undefined}
+                {t.character.weaponSet1}
+              </button>
+              <button
+                type="button"
+                className={weaponSet === 2 ? 'active' : ''}
+                onClick={() => handleWeaponSetChange(2)}
               >
-                <Radio size={14} strokeWidth={1.75} aria-hidden="true" />
-                <span>{t.gear.listeningCtrlC}</span>
-              </span>
-            </button>
+                {t.character.weaponSet2}
+              </button>
+            </div>
+          </div>
 
-            <button type="button" className="btn btn-sm" onClick={onOpenPob2}>
-              <Upload size={14} strokeWidth={1.75} aria-hidden="true" />
-              <span>{t.gear.importPob}</span>
+          {/* Universal Ctrl+C Capture Bar + Equip / Evaluate Mode Switch */}
+          <div className="sync-bar">
+            <div className="sync-bar-primary">
+              <div className="lang-toggle" role="group" aria-label="Capture mode">
+                <button
+                  type="button"
+                  className={captureMode === 'equip' ? 'active' : ''}
+                  onClick={() => onChangeCaptureMode('equip')}
+                >
+                  {t.gear.modeEquip}
+                </button>
+                <button
+                  type="button"
+                  className={captureMode === 'evaluate' ? 'active' : ''}
+                  onClick={() => onChangeCaptureMode('evaluate')}
+                >
+                  {t.gear.modeEvaluate}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className={`btn btn-sm btn-capture-toggle ${ctrlCActive ? 'btn-ok' : 'btn-primary'}`}
+                aria-pressed={ctrlCActive}
+                onClick={onToggleCtrlCWatcher}
+              >
+                <span className="btn-stack">
+                  <span
+                    className={`btn-stack-layer ${ctrlCActive ? 'is-hidden' : ''}`}
+                    aria-hidden={ctrlCActive || undefined}
+                  >
+                    <ClipboardCopy size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{t.gear.captureCtrlC}</span>
+                  </span>
+                  <span
+                    className={`btn-stack-layer ${ctrlCActive ? '' : 'is-hidden'}`}
+                    aria-hidden={!ctrlCActive || undefined}
+                  >
+                    <Radio size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{t.gear.listeningCtrlC}</span>
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy}
+                onClick={onScanScreen}
+              >
+                <Camera size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>{evaluatingLabel === 'Screen Scan' ? t.gear.scanning : t.gear.scanScreen}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => onOpenManualPaste(undefined)}
+            >
+              <ClipboardPaste size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>{t.gear.pasteManual}</span>
             </button>
           </div>
 
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => onOpenManualPaste(undefined)}
+          <div
+            className={`capture-cue ${ctrlCActive || Boolean(evaluatingLabel) ? 'active' : ''}`}
+            aria-live="polite"
           >
-            <ClipboardPaste size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>{t.gear.pasteManual}</span>
-          </button>
-        </div>
-
-        {/* Persistent 1-line capture cue strip — toggles visual state only (zero layout jump) */}
-        <div className={`fallback-bar${ctrlCActive ? ' active' : ''}`}>
-          <span className="fallback-hint" title={t.gear.ctrlCHint}>
-            {t.gear.ctrlCHint}
-          </span>
-        </div>
-
-        <div className="paperdoll">
-          {renderSlotTile(weaponSet === 1 ? 'Weapon1' : 'Weapon2', true)}
-          {renderSlotTile('Helmet')}
-          {renderSlotTile(weaponSet === 1 ? 'Offhand1' : 'Offhand2', true)}
-
-          {renderSlotTile('Amulet')}
-          {renderSlotTile('BodyArmour', true)}
-          {renderSlotTile('Ring1')}
-
-          {renderSlotTile('Gloves')}
-          {renderSlotTile('Belt')}
-          {renderSlotTile('Ring2')}
-        </div>
-
-        <div className="paperdoll-row-flasks">
-          {LOWER_SLOTS.map((slot) => renderSlotTile(slot))}
-        </div>
-
-        {snapshot.equipped_items.Jewel && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' }}>
-            {renderSlotTile('Jewel')}
+            <span className="capture-cue-text" title={cueText}>
+              {cueText}
+            </span>
           </div>
-        )}
-      </section>
 
-      {/* Right: Docked Item Inspector + Skill Links */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="paperdoll">
+            {renderSlotTile(weaponSet === 1 ? 'Weapon1' : 'Weapon2', true)}
+            {renderSlotTile('Helmet')}
+            {renderSlotTile(weaponSet === 1 ? 'Offhand1' : 'Offhand2', true)}
+
+            {renderSlotTile('Amulet')}
+            {renderSlotTile('BodyArmour', true)}
+            {renderSlotTile('Ring1')}
+
+            {renderSlotTile('Gloves')}
+            {renderSlotTile('Belt')}
+            {renderSlotTile('Ring2')}
+          </div>
+
+          <div className="paperdoll-row-flasks">
+            {LOWER_SLOTS.map((slot) => renderSlotTile(slot))}
+          </div>
+
+          {snapshot.equipped_items.Jewel && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' }}>
+              {renderSlotTile('Jewel')}
+            </div>
+          )}
+        </section>
+
+        {/* AI Drop & Stash Triage Queue */}
+        <section className="panel" aria-label={t.character.triage}>
+          <div className="panel-head">
+            <div className="panel-title">
+              <Scale size={15} strokeWidth={1.75} aria-hidden="true" />
+              <span>{t.character.triage}</span>
+              <span className="count-muted">{triageItems.length}</span>
+            </div>
+          </div>
+
+          {triageItems.length === 0 ? (
+            <div className="inspector-empty" style={{ padding: '12px 6px' }}>
+              {t.character.noTriage}
+            </div>
+          ) : (
+            <div className="triage-list">
+              {triageItems.slice(0, 6).map((drop) => (
+                <article key={drop.id} className="triage-card">
+                  <div className="triage-head">
+                    <div className="triage-title-group">
+                      <span className={`verdict-badge ${verdictClass(drop.verdict)}`}>
+                        {drop.verdict} · {drop.score}
+                      </span>
+                      <span className={`slot-item-name rarity-${drop.item.rarity}`}>
+                        {drop.item.name}
+                      </span>
+                      {drop.equipped_item_name && (
+                        <span className="count-muted">
+                          {t.gear.vsEquipped} {drop.equipped_item_name}
+                        </span>
+                      )}
+                    </div>
+                    <div className="triage-actions">
+                      {(drop.item.slot !== 'Unknown' || drop.item.category === 'gem') && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ok"
+                          disabled={busy}
+                          onClick={() => onEquipTriage(drop.id)}
+                        >
+                          <Check size={13} strokeWidth={2} aria-hidden="true" />
+                          <span>{t.gear.equipDrop}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        aria-label={t.gear.dismiss}
+                        onClick={() => onDeleteTriage(drop.id)}
+                      >
+                        <X size={14} strokeWidth={1.75} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="triage-headline">{drop.headline}</div>
+                  {drop.comparison.length > 0 && (
+                    <ul className="triage-deltas">
+                      {drop.comparison.slice(0, 3).map((delta, idx) => (
+                        <li key={idx}>{delta}</li>
+                      ))}
+                    </ul>
+                  )}
+                  <p className="triage-reason">{drop.reasoning}</p>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Right: Docked Item Inspector + Captured Gems */}
+      <div className="sheet-col">
         <section className="panel inspector-card" aria-label="Item Inspector">
           {activeItem && activeSlot ? (
             <>
@@ -323,35 +460,48 @@ export function EquipmentPaperdoll({
           )}
         </section>
 
-        {/* Active Skills */}
-        <section className="panel" aria-label={t.character.skills}>
+        {/* Captured Skill / Spirit / Support / Uncut Gems */}
+        <section className="panel" aria-label={t.character.gems}>
           <div className="panel-head">
             <div className="panel-title">
-              <span>{t.character.skills}</span>
-              <span className="count-muted">{snapshot.skill_groups.length}</span>
+              <Gem size={15} strokeWidth={1.75} aria-hidden="true" />
+              <span>{t.character.gems}</span>
+              <span className="count-muted">{gems.length}</span>
             </div>
           </div>
-          {snapshot.skill_groups.length === 0 ? (
+          {gems.length === 0 ? (
             <div className="inspector-empty" style={{ padding: '10px 4px' }}>
-              {t.character.noSkills}
+              {t.character.noGems}
             </div>
           ) : (
             <div className="skill-list">
-              {snapshot.skill_groups.map((grp, idx) => (
-                <div key={`${grp.active_gem}-${idx}`} className="skill-row">
+              {gems.map((gem) => (
+                <div key={gem.id} className="skill-row">
                   <div className="skill-row-top">
-                    <span className="skill-name">{grp.active_gem}</span>
-                    {grp.level != null && (
-                      <span className="chip ok">
-                        {t.character.levelShort} {grp.level}
-                      </span>
-                    )}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <span className="skill-name">{gem.name}</span>
+                      <span className="chip">{gem.kind}</span>
+                      {gem.level != null && (
+                        <span className="chip ok">
+                          {t.character.levelShort} {gem.level}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon"
+                      aria-label={t.gear.remove}
+                      disabled={busy}
+                      onClick={() => onRemoveGem(gem.id)}
+                    >
+                      <X size={13} strokeWidth={1.75} aria-hidden="true" />
+                    </button>
                   </div>
-                  {grp.supports.length > 0 && (
+                  {gem.tags.length > 0 && (
                     <div className="meta-chips">
-                      {grp.supports.map((sup, si) => (
-                        <span key={`${sup}-${si}`} className="chip">
-                          {sup}
+                      {gem.tags.slice(0, 5).map((tag, idx) => (
+                        <span key={`${tag}-${idx}`} className="chip">
+                          {tag}
                         </span>
                       ))}
                     </div>

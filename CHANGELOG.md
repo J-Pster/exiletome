@@ -5,12 +5,24 @@ All notable changes to **ExileTome** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-31
 
 ### Added
-- Open-source repository governance and community suite (`LICENSE.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, `docs/HOW-TO-INSTALL.md`, `.github/CONTRIBUTING.md`, `.github/SECURITY.md`, `.github/CODE_OF_CONDUCT.md`, issue & PR templates, Dependabot).
-- GitHub Actions CI workflow (Rust formatting, Clippy, workspace tests, Desktop TypeScript/Vite build, Mobile Jest tests) and cross-platform Tauri v2 release workflow.
-- Custom Obsidian Tome hero banner (`assets/exiletome-banner.png`).
+- **Multi-Provider AI Build Strategist (`crates/exiletome-core/src/ai.rs`):**
+  - Supports **Subscription CLIs** (`Antigravity agy`, `Claude Code claude`, `Codex/ChatGPT codex`) with 1-click official CLI login and **Direct API Keys** (`Gemini API`, `Anthropic Claude API`, `OpenAI API`) stored locally (`0600` permissions, redacted in HTTP status).
+  - Guided 3-step AI Setup Wizard (Connect Provider -> Scan Character via `Client.txt` + `Ctrl+C` checklist -> Build Consultation & Lock Plan) plus live Strategist Chat.
+- **Persistent Per-Character Build Ledger (`crates/exiletome-core/src/ledger.rs`):**
+  - Persisted atomically at `~/.exiletome/ledger.json` with build archetype, goal, strategy summary, ordered `passive_roadmap` (auto-reconciled against `Client.txt`), slot upgrade priorities, gem targets, strategic decisions, AI drop triage queue, and bounded chat history.
+- **Universal `Ctrl+C` Capture & AI Drop Triage (`crates/exiletome-core/src/clipboard.rs`):**
+  - Captures Equipment (fixing PT-BR/EN unusable-item warning headers), Skill/Spirit/Support/Uncut Gems (`captured_gems`), and non-gear drops (Currency, Runes, Waystones, Relics).
+  - Instant `Equip` / `Evaluate` mode switch producing structured `UPGRADE | CRAFT | KEEP | SELL` verdicts with 1-click `Equip`.
+- **Dual-Mode Overlay & 2nd-Monitor Dock HUD (`OverlayHud.tsx`):**
+  - Secondary Tauri window (`?view=overlay`) switchable between **Always-on-Top Borderless Overlay** and **Movable 2nd-Monitor Dock HUD** showing Next Recommended Passive, live level-up alerts, latest AI drop verdict, and capture controls.
+- **Read-Only Controller / Gamepad Support & Multimodal Vision Scan:**
+  - Read-only Linux `/dev/input/js0..js3` gamepad chord listener (`LB+RB+Y/△` passive screen scan via Multimodal AI Vision; `LB+RB+X/□` toggle Overlay HUD) plus Web Gamepad API status indicator and `Ctrl+V` / screenshot upload in the Paste modal.
+
+### Removed
+- Removed Path of Building 2 (`pob2.rs`, `/api/import/pob2`, `Pob2Dialog`) and `flate2`/`quick-xml` dependencies in favor of ExileTome's native AI Build Strategist and persistent Build Ledger.
 
 ## [0.2.0] - 2026-12-29
 

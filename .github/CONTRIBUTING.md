@@ -16,7 +16,7 @@ Every pull request must strictly honor [`AGENTS.md`](../AGENTS.md). We immediate
 - Gameplay automation or multi-action macros / synthetic inputs
 - `POESESSID` cookie scraping or undocumented private endpoint scraping
 
-Only official, read-only, or user-initiated data channels (`Client.txt`, `Ctrl+C` clipboard, PoB2 XML / `pobb.in`, official GGG OAuth 2.1, native `BuildPlanner/*.build`) are permitted.
+Only official, read-only, or user-initiated data channels (`Client.txt`, `Ctrl+C` clipboard, passive user-triggered screenshots, native `BuildPlanner/*.build`, and official GGG OAuth 2.1 when approved) are permitted.
 
 ---
 

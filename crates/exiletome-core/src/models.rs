@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Canonical equipment slot identifiers across Clipboard, PoB2, and GGG OAuth API.
+/// Canonical equipment slot identifiers across Clipboard, Screen Vision, and GGG API.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum GearSlot {
     Weapon1,
@@ -69,33 +69,7 @@ impl GearSlot {
         }
     }
 
-    /// Maps Path of Building 2 `<Slot name="...">` identifiers to canonical `GearSlot`.
-    /// In PoB2 XML, "Weapon 1" / "Weapon 2" are Set I main-hand / off-hand, and
-    /// "Weapon 1 Swap" / "Weapon 2 Swap" are Set II main-hand / off-hand.
-    pub fn from_pob2_slot(slot: &str) -> Self {
-        let trimmed = slot.trim();
-        match trimmed {
-            "Weapon 1" => GearSlot::Weapon1,
-            "Weapon 2" => GearSlot::Offhand1,
-            "Weapon 1 Swap" => GearSlot::Weapon2,
-            "Weapon 2 Swap" => GearSlot::Offhand2,
-            "Helmet" => GearSlot::Helmet,
-            "Body Armour" => GearSlot::BodyArmour,
-            "Gloves" => GearSlot::Gloves,
-            "Boots" => GearSlot::Boots,
-            "Amulet" => GearSlot::Amulet,
-            "Ring 1" => GearSlot::Ring1,
-            "Ring 2" => GearSlot::Ring2,
-            "Belt" => GearSlot::Belt,
-            "Flask 1" | "Life Flask" => GearSlot::LifeFlask,
-            "Flask 2" | "Mana Flask" => GearSlot::ManaFlask,
-            "Charm" | "Charm 1" | "Charm 2" | "Charm 3" => GearSlot::Charm,
-            _ if trimmed == "Jewel" || trimmed.starts_with("Jewel ") => GearSlot::Jewel,
-            _ => Self::from_key(trimmed),
-        }
-    }
-
-    /// Maps official GGG OAuth API `inventoryId` (plus optional `x` slot index and
+    /// Maps official GGG API `inventoryId` (plus optional `x` slot index and
     /// `typeLine`/`baseType`) to canonical `GearSlot`.
     pub fn from_ggg_inventory(
         inventory_id: &str,
@@ -167,9 +141,22 @@ pub enum ItemRarity {
 pub enum DataSource {
     ClientLog,
     Clipboard,
-    PathOfBuilding2,
+    ScreenVision,
     GggOAuth,
     BuildPlanner,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Controls what passive `Ctrl+C` capture does:
+/// - `Equip`: populates equipped gear slots and captured gems (Setup / Gear Update mode)
+/// - `Evaluate`: evaluates drops/stash items via the AI Strategist without overwriting equipped gear
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureMode {
+    #[default]
+    Equip,
+    Evaluate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +176,107 @@ pub struct EquippedItem {
     pub raw_text: Option<String>,
     pub source: DataSource,
     pub captured_at: DateTime<Utc>,
+}
+
+/// A Skill, Spirit, Support, or Uncut Gem captured via PoE 2 `Ctrl+C` or Screen Vision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapturedGem {
+    pub id: String,
+    pub name: String,
+    /// `"active"` | `"support"` | `"spirit"` | `"uncut"` | `"unknown"`
+    pub kind: String,
+    pub item_class: String,
+    pub level: Option<u32>,
+    pub quality: Option<u32>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub cost: Option<String>,
+    pub cast_time: Option<String>,
+    #[serde(default)]
+    pub requirements: Vec<String>,
+    #[serde(default)]
+    pub mods: Vec<String>,
+    pub raw_text: Option<String>,
+    pub source: DataSource,
+    pub captured_at: DateTime<Utc>,
+}
+
+/// Universal PoE 2 item representation for AI Drop/Stash evaluation (equipment, gems,
+/// currency, runes, soul cores, waystones, tablets, relics, jewels, etc.).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapturedStashItem {
+    pub id: String,
+    /// `"equipment"` | `"gem"` | `"currency"` | `"waystone"` | `"rune"` | `"relic"` | `"other"`
+    pub category: String,
+    pub slot: GearSlot,
+    pub item_class: String,
+    pub rarity: ItemRarity,
+    pub name: String,
+    pub base_type: String,
+    pub item_level: Option<u32>,
+    pub quality: Option<u32>,
+    pub sockets: Option<String>,
+    #[serde(default)]
+    pub requirements: Vec<String>,
+    #[serde(default)]
+    pub implicits: Vec<String>,
+    #[serde(default)]
+    pub explicits: Vec<String>,
+    #[serde(default)]
+    pub runes_and_enchants: Vec<String>,
+    pub raw_text: Option<String>,
+    pub source: DataSource,
+    pub captured_at: DateTime<Utc>,
+}
+
+impl CapturedStashItem {
+    pub fn from_equipped(id: String, item: &EquippedItem) -> Self {
+        Self {
+            id,
+            category: "equipment".to_string(),
+            slot: item.slot.clone(),
+            item_class: item.item_class.clone(),
+            rarity: item.rarity.clone(),
+            name: item.name.clone(),
+            base_type: item.base_type.clone(),
+            item_level: item.item_level,
+            quality: item.quality,
+            sockets: item.sockets.clone(),
+            requirements: item.requirements.clone(),
+            implicits: item.implicits.clone(),
+            explicits: item.explicits.clone(),
+            runes_and_enchants: item.runes_and_enchants.clone(),
+            raw_text: item.raw_text.clone(),
+            source: item.source.clone(),
+            captured_at: item.captured_at,
+        }
+    }
+
+    pub fn to_equipped(&self, slot_override: Option<GearSlot>) -> Option<EquippedItem> {
+        let slot = slot_override.unwrap_or_else(|| self.slot.clone());
+        if slot == GearSlot::Unknown
+            || matches!(self.rarity, ItemRarity::Currency | ItemRarity::Gem)
+        {
+            return None;
+        }
+        Some(EquippedItem {
+            slot,
+            item_class: self.item_class.clone(),
+            rarity: self.rarity.clone(),
+            name: self.name.clone(),
+            base_type: self.base_type.clone(),
+            item_level: self.item_level,
+            quality: self.quality,
+            sockets: self.sockets.clone(),
+            requirements: self.requirements.clone(),
+            implicits: self.implicits.clone(),
+            explicits: self.explicits.clone(),
+            runes_and_enchants: self.runes_and_enchants.clone(),
+            raw_text: self.raw_text.clone(),
+            source: self.source.clone(),
+            captured_at: Utc::now(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,30 +329,36 @@ pub struct LiveCharacterSnapshot {
     pub character: LogSummary,
     /// Allocated passive skill nodes reconstructed from `Client.txt`, keyed by PoE 2 node ID.
     pub allocated_passives: BTreeMap<String, PassiveNodeEntry>,
-    /// Numeric passive node hashes returned by the official GGG OAuth API (kept separate
-    /// from `Client.txt` string IDs to avoid double-counting and cross-source overwrites).
+    /// Numeric passive node hashes returned by official API (kept separate from Client.txt IDs).
     #[serde(default)]
     pub oauth_passive_hashes: Vec<u64>,
     /// Equipped items keyed by canonical GearSlot key.
     pub equipped_items: BTreeMap<String, EquippedItem>,
-    /// Active skill + support link groups (from PoB2, GGG OAuth, or clipboard).
+    /// Active skill + support link groups.
+    #[serde(default)]
     pub skill_groups: Vec<GemLinkGroup>,
+    /// Individual Skill, Spirit, Support, and Uncut Gems captured via Ctrl+C or Vision.
+    #[serde(default)]
+    pub captured_gems: Vec<CapturedGem>,
     /// Recent chronological log events (level-ups, zone changes, passives, deaths).
+    #[serde(default)]
     pub recent_events: Vec<RecentEvent>,
     /// Which official/sanctioned sources contributed to this snapshot.
+    #[serde(default)]
     pub active_sources: Vec<DataSource>,
 }
 
 impl Default for LiveCharacterSnapshot {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             updated_at: Utc::now(),
             character: LogSummary::default(),
             allocated_passives: BTreeMap::new(),
             oauth_passive_hashes: Vec::new(),
             equipped_items: BTreeMap::new(),
             skill_groups: Vec::new(),
+            captured_gems: Vec::new(),
             recent_events: Vec::new(),
             active_sources: Vec::new(),
         }
@@ -283,8 +377,11 @@ impl LiveCharacterSnapshot {
 pub struct DiscoveredPaths {
     pub client_log_path: Option<String>,
     pub build_planner_dir: Option<String>,
-    pub pob2_builds_dir: Option<String>,
     pub snapshot_file_path: String,
+    #[serde(default)]
+    pub ledger_file_path: String,
+    #[serde(default)]
+    pub ai_config_path: String,
     pub os: String,
 }
 
@@ -320,6 +417,18 @@ pub struct RuntimeStatus {
     pub api_error: Option<String>,
     pub paths: DiscoveredPaths,
     pub clipboard_watcher_enabled: bool,
+    #[serde(default)]
+    pub capture_mode: CaptureMode,
     pub log_watcher_active: bool,
+    #[serde(default)]
+    pub overlay_open: bool,
+    #[serde(default)]
+    pub overlay_mode: String,
+    #[serde(default)]
+    pub gamepad_connected: bool,
+    #[serde(default)]
+    pub ai_configured: bool,
+    #[serde(default)]
+    pub ai_provider_label: Option<String>,
     pub oauth: OAuthConfigState,
 }

@@ -1,41 +1,28 @@
-import { ChangeEvent, FormEvent, RefObject, useEffect, useRef, useState } from 'react';
+import { ChangeEvent, ClipboardEvent, FormEvent, RefObject, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Compass,
   Copy,
   Download,
-  ExternalLink,
-  FileUp,
+  Gamepad2,
+  ImageUp,
+  Layers,
+  Monitor,
   ShieldCheck,
-  Upload,
   X,
 } from 'lucide-react';
 import { LOCAL_API_BASE } from '../api';
 import { SLOT_LABELS, UI_COPY } from '../i18n';
-import { GearSlot, Language, RuntimeStatus } from '../types';
+import {
+  AiPublicStatus,
+  CaptureMode,
+  GearSlot,
+  Language,
+  OverlayMode,
+  RuntimeStatus,
+} from '../types';
 
-const MAX_LOCAL_XML_BYTES = 1_500_000;
-const XML_ROOT_SCAN_LIMIT = 4096;
-
-function hasPobRootTag(raw: string): boolean {
-  if (!raw || !raw.startsWith('<')) return false;
-  const head = raw.slice(0, XML_ROOT_SCAN_LIMIT);
-  let i = 0;
-  while (i < head.length) {
-    while (i < head.length && /\s/.test(head[i])) i += 1;
-    if (head.startsWith('<?', i)) {
-      const end = head.indexOf('?>', i + 2);
-      if (end === -1) return false;
-      i = end + 2;
-    } else if (head.startsWith('<!--', i)) {
-      const end = head.indexOf('-->', i + 4);
-      if (end === -1) return false;
-      i = end + 3;
-    } else {
-      break;
-    }
-  }
-  return /^<PathOfBuilding2?(?=[\s/>])/i.test(head.slice(i));
-}
+const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 
 const MANUAL_SLOTS: GearSlot[] = [
   'Weapon1',
@@ -179,30 +166,47 @@ function useDialogFocus({
   }, [open, containerRef, initialFocusRef, shouldRestoreFocusRef, returnFocusRef]);
 }
 
-/* ==================== Self-Explanatory PoB2 Import Modal ==================== */
-interface Pob2DialogProps {
-  open: boolean;
-  lang: Language;
-  busy: boolean;
-  returnFocusRef?: RefObject<HTMLElement | null>;
-  onClose: () => void;
-  onImport: (input: string) => Promise<void>;
-  onOpenPob2Website: () => void;
+function readBlobAsBase64(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      resolve(res);
+    };
+    reader.onerror = () => reject(new Error('Failed reading image file.'));
+    reader.readAsDataURL(file);
+  });
 }
 
-export function Pob2Dialog({
+/* ==================== Universal Paste Item / Gem / Screenshot Modal ==================== */
+interface PasteItemDialogProps {
+  open: boolean;
+  lang: Language;
+  defaultSlot?: GearSlot;
+  captureMode: CaptureMode;
+  busy: boolean;
+  onClose: () => void;
+  onCapture: (rawText: string, slotOverride?: string, mode?: CaptureMode) => Promise<void>;
+  onEvaluateImage: (imageBase64: string, mimeType: string) => Promise<void>;
+}
+
+export function PasteItemDialog({
   open,
   lang,
+  defaultSlot,
+  captureMode,
   busy,
-  returnFocusRef,
   onClose,
-  onImport,
-  onOpenPob2Website,
-}: Pob2DialogProps) {
+  onCapture,
+  onEvaluateImage,
+}: PasteItemDialogProps) {
   const t = UI_COPY[lang];
-  const [value, setValue] = useState('');
+  const [text, setText] = useState('');
+  const [slot, setSlot] = useState(defaultSlot ?? '');
+  const [mode, setMode] = useState<CaptureMode>(captureMode);
   const [error, setError] = useState<string | null>(null);
-  const [readingFile, setReadingFile] = useState(false);
+  const [readingImage, setReadingImage] = useState(false);
+
   const dialogRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -215,240 +219,14 @@ export function Pob2Dialog({
     onClose,
     containerRef: dialogRef,
     initialFocusRef: textareaRef,
-    returnFocusRef,
   });
 
   useEffect(() => {
     openSessionRef.current += 1;
     setError(null);
     if (!open) {
-      setReadingFile(false);
+      setReadingImage(false);
     }
-    return () => {
-      openSessionRef.current += 1;
-    };
-  }, [open]);
-
-  if (!open) return null;
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (readingFile) return;
-    const trimmed = value.trim();
-    if (!trimmed) {
-      setError(t.pob.validationEmpty);
-      textareaRef.current?.focus();
-      return;
-    }
-    if (trimmed.startsWith('<') && !hasPobRootTag(trimmed)) {
-      setError(t.pob.validationXmlInvalid);
-      textareaRef.current?.focus();
-      return;
-    }
-    setError(null);
-    const submitSession = openSessionRef.current;
-    try {
-      await onImport(trimmed);
-      if (isOpenRef.current && openSessionRef.current === submitSession) {
-        setValue('');
-        onClose();
-      }
-    } catch (err) {
-      if (isOpenRef.current && openSessionRef.current === submitSession) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    }
-  };
-
-  const handleXmlFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || busy || readingFile) return;
-
-    if (file.size > MAX_LOCAL_XML_BYTES) {
-      setError(t.pob.validationFileSize);
-      textareaRef.current?.focus();
-      return;
-    }
-
-    setError(null);
-    setReadingFile(true);
-    const readSession = openSessionRef.current;
-
-    try {
-      const raw = (await file.text()).trim();
-      if (!isOpenRef.current || openSessionRef.current !== readSession) return;
-
-      if (!hasPobRootTag(raw)) {
-        setError(t.pob.validationXmlInvalid);
-        textareaRef.current?.focus();
-        return;
-      }
-
-      await onImport(raw);
-      if (isOpenRef.current && openSessionRef.current === readSession) {
-        setValue('');
-        onClose();
-      }
-    } catch (err) {
-      if (isOpenRef.current && openSessionRef.current === readSession) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      if (isOpenRef.current && openSessionRef.current === readSession) {
-        setReadingFile(false);
-      }
-    }
-  };
-
-  return (
-    <div className="backdrop" onClick={onClose}>
-      <div
-        ref={dialogRef}
-        className="dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="pob-dialog-title"
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="dialog-head">
-          <div className="panel-title">
-            <Upload size={16} strokeWidth={1.75} aria-hidden="true" />
-            <h2 id="pob-dialog-title" className="dialog-title">
-              {t.pob.title}
-            </h2>
-          </div>
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon"
-            aria-label="Close"
-            onClick={onClose}
-          >
-            <X size={16} strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </div>
-
-        <ol className="guide-steps">
-          <li className="guide-step">
-            <span className="guide-step-num" aria-hidden="true">1</span>
-            <span>{t.pob.step1}</span>
-          </li>
-          <li className="guide-step">
-            <span className="guide-step-num" aria-hidden="true">2</span>
-            <span>{t.pob.step2}</span>
-          </li>
-          <li className="guide-step">
-            <span className="guide-step-num" aria-hidden="true">3</span>
-            <span>{t.pob.step3}</span>
-          </li>
-        </ol>
-
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div className="field-group">
-            <div className="field-label-row">
-              <label htmlFor="pob-input" className="field-label">
-                {t.pob.inputLabel}
-              </label>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={busy || readingFile}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <FileUp size={13} strokeWidth={1.75} aria-hidden="true" />
-                <span>{readingFile ? t.pob.loadingXml : t.pob.loadXml}</span>
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".xml,text/xml,application/xml"
-                style={{ display: 'none' }}
-                onChange={(ev) => void handleXmlFileChange(ev)}
-              />
-            </div>
-
-            <textarea
-              ref={textareaRef}
-              id="pob-input"
-              className="textarea"
-              value={value}
-              onChange={(e) => {
-                setValue(e.target.value);
-                if (error) setError(null);
-              }}
-              placeholder={t.pob.placeholder}
-              aria-describedby={error ? 'pob-err' : undefined}
-            />
-            {error && (
-              <span id="pob-err" className="field-error">
-                {error}
-              </span>
-            )}
-          </div>
-
-          <div className="dialog-actions dialog-actions-split">
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={onOpenPob2Website}
-            >
-              <ExternalLink size={13} strokeWidth={1.75} aria-hidden="true" />
-              <span>{t.pob.getPob2}</span>
-            </button>
-            <div className="dialog-actions-end">
-              <button type="button" className="btn btn-ghost" onClick={onClose}>
-                {t.pob.cancel}
-              </button>
-              <button type="submit" className="btn btn-primary" disabled={busy || readingFile}>
-                <span>{t.pob.submit}</span>
-              </button>
-            </div>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-/* ==================== Manual Paste Modal ==================== */
-interface PasteItemDialogProps {
-  open: boolean;
-  lang: Language;
-  defaultSlot?: GearSlot;
-  busy: boolean;
-  onClose: () => void;
-  onCapture: (rawText: string, slotOverride?: string) => Promise<void>;
-}
-
-export function PasteItemDialog({
-  open,
-  lang,
-  defaultSlot,
-  busy,
-  onClose,
-  onCapture,
-}: PasteItemDialogProps) {
-  const t = UI_COPY[lang];
-  const [text, setText] = useState('');
-  const [slot, setSlot] = useState(defaultSlot ?? '');
-  const [error, setError] = useState<string | null>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const isOpenRef = useRef(open);
-  isOpenRef.current = open;
-  const openSessionRef = useRef(0);
-
-  useDialogFocus({
-    open,
-    onClose,
-    containerRef: dialogRef,
-    initialFocusRef: textareaRef,
-  });
-
-  useEffect(() => {
-    openSessionRef.current += 1;
-    setError(null);
     return () => {
       openSessionRef.current += 1;
     };
@@ -457,13 +235,62 @@ export function PasteItemDialog({
   useEffect(() => {
     if (open) {
       setSlot(defaultSlot ?? '');
+      setMode(defaultSlot ? 'equip' : captureMode);
     }
-  }, [open, defaultSlot]);
+  }, [open, defaultSlot, captureMode]);
 
   if (!open) return null;
 
+  const processImageFile = async (file: File) => {
+    if (busy || readingImage) return;
+    if (file.size === 0 || file.size > MAX_SCREENSHOT_BYTES) {
+      setError('Image must be smaller than 8 MB.');
+      return;
+    }
+    setError(null);
+    setReadingImage(true);
+    const session = openSessionRef.current;
+    try {
+      const dataUrl = await readBlobAsBase64(file);
+      if (!isOpenRef.current || openSessionRef.current !== session) return;
+      await onEvaluateImage(dataUrl, file.type || 'image/png');
+      if (isOpenRef.current && openSessionRef.current === session) {
+        onClose();
+      }
+    } catch (err) {
+      if (isOpenRef.current && openSessionRef.current === session) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (isOpenRef.current && openSessionRef.current === session) {
+        setReadingImage(false);
+      }
+    }
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData.items);
+    const imgItem = items.find((i) => i.type.startsWith('image/'));
+    if (imgItem) {
+      const file = imgItem.getAsFile();
+      if (file) {
+        e.preventDefault();
+        void processImageFile(file);
+      }
+    }
+  };
+
+  const handleImageSelect = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) {
+      void processImageFile(file);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (readingImage) return;
     const trimmed = text.trim();
     if (!trimmed) {
       setError(t.paste.validationEmpty);
@@ -473,7 +300,7 @@ export function PasteItemDialog({
     setError(null);
     const submitSession = openSessionRef.current;
     try {
-      await onCapture(trimmed, slot || undefined);
+      await onCapture(trimmed, mode === 'equip' ? slot || undefined : undefined, mode);
       if (isOpenRef.current && openSessionRef.current === submitSession) {
         setText('');
         onClose();
@@ -511,11 +338,48 @@ export function PasteItemDialog({
         </div>
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="field-label-row">
+            <div className="lang-toggle" role="group" aria-label="Capture mode">
+              <button
+                type="button"
+                className={mode === 'equip' ? 'active' : ''}
+                onClick={() => setMode('equip')}
+              >
+                {t.gear.modeEquip}
+              </button>
+              <button
+                type="button"
+                className={mode === 'evaluate' ? 'active' : ''}
+                onClick={() => setMode('evaluate')}
+              >
+                {t.gear.modeEvaluate}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy || readingImage}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <ImageUp size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>{t.paste.uploadImage}</span>
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              style={{ display: 'none' }}
+              onChange={handleImageSelect}
+            />
+          </div>
+
           <div className="field-group">
             <textarea
               ref={textareaRef}
               className="textarea"
               value={text}
+              onPaste={handlePaste}
               onChange={(e) => {
                 setText(e.target.value);
                 if (error) setError(null);
@@ -531,26 +395,28 @@ export function PasteItemDialog({
             )}
           </div>
 
-          <select
-            className="select"
-            value={slot}
-            onChange={(e) => setSlot(e.target.value)}
-            aria-label={t.paste.slotAuto}
-          >
-            <option value="">{t.paste.slotAuto}</option>
-            {MANUAL_SLOTS.map((s) => (
-              <option key={s} value={s}>
-                {lang === 'en' ? SLOT_LABELS[s].en : `${SLOT_LABELS[s].pt} (${SLOT_LABELS[s].en})`}
-              </option>
-            ))}
-          </select>
+          {mode === 'equip' && (
+            <select
+              className="select"
+              value={slot}
+              onChange={(e) => setSlot(e.target.value)}
+              aria-label={t.paste.slotAuto}
+            >
+              <option value="">{t.paste.slotAuto}</option>
+              {MANUAL_SLOTS.map((s) => (
+                <option key={s} value={s}>
+                  {lang === 'en' ? SLOT_LABELS[s].en : `${SLOT_LABELS[s].pt} (${SLOT_LABELS[s].en})`}
+                </option>
+              ))}
+            </select>
+          )}
 
           <div className="dialog-actions">
             <button type="button" className="btn btn-ghost" onClick={onClose}>
               {t.paste.cancel}
             </button>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
-              <span>{t.paste.submit}</span>
+            <button type="submit" className="btn btn-primary" disabled={busy || readingImage}>
+              <span>{mode === 'evaluate' ? t.paste.submitEval : t.paste.submit}</span>
             </button>
           </div>
         </form>
@@ -564,11 +430,15 @@ interface SettingsSheetProps {
   open: boolean;
   lang: Language;
   status: RuntimeStatus | null;
+  aiStatus: AiPublicStatus | null;
   apiOnline: boolean;
+  gamepadActive: boolean;
   busy: boolean;
   onClose: () => void;
   onSetLang: (lang: Language) => void;
-  onOpenPob2: () => void;
+  onConfigureAi: () => void;
+  onOpenOverlay: (mode: OverlayMode) => void;
+  onCloseOverlay: () => void;
   onExportBuild: () => void;
   onToggleCtrlC: () => void;
   onCopyJson: () => void;
@@ -578,11 +448,15 @@ export function SettingsSheet({
   open,
   lang,
   status,
+  aiStatus,
   apiOnline,
+  gamepadActive,
   busy,
   onClose,
   onSetLang,
-  onOpenPob2,
+  onConfigureAi,
+  onOpenOverlay,
+  onCloseOverlay,
   onExportBuild,
   onToggleCtrlC,
   onCopyJson,
@@ -601,6 +475,8 @@ export function SettingsSheet({
   if (!open) return null;
 
   const ctrlCOn = Boolean(status?.clipboard_watcher_enabled);
+  const overlayOpen = Boolean(status?.overlay_open);
+  const overlayMode: OverlayMode = status?.overlay_mode === 'dock' ? 'dock' : 'overlay';
 
   return (
     <div className="backdrop sheet-align" onClick={onClose}>
@@ -627,6 +503,77 @@ export function SettingsSheet({
           </button>
         </div>
 
+        {/* AI Strategist Section */}
+        <div className="sheet-section">
+          <div className="sheet-heading">{t.settings.aiSection}</div>
+          <div className="setting-row">
+            <div>
+              <div className="setting-label">{t.settings.aiRow}</div>
+              <div className="setting-sub">
+                {aiStatus?.provider_label ?? 'Antigravity (Gemini)'}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                restoreFocusOnCloseRef.current = false;
+                onClose();
+                onConfigureAi();
+              }}
+            >
+              <Compass size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>{t.settings.aiConfigure}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Overlay & Controller Section */}
+        <div className="sheet-section">
+          <div className="sheet-heading">{t.settings.overlaySection}</div>
+
+          <div className="setting-row-block">
+            <div className="setting-label">{t.settings.overlayModeRow}</div>
+            <div className="wizard-btn-row">
+              <button
+                type="button"
+                className={`btn btn-sm ${overlayOpen && overlayMode === 'overlay' ? 'btn-ok' : ''}`}
+                onClick={() => onOpenOverlay('overlay')}
+              >
+                <Layers size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span>{t.overlay.modeOverlay}</span>
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${overlayOpen && overlayMode === 'dock' ? 'btn-ok' : ''}`}
+                onClick={() => onOpenOverlay('dock')}
+              >
+                <Monitor size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span>{t.overlay.modeDock}</span>
+              </button>
+              {overlayOpen && (
+                <button type="button" className="btn btn-ghost btn-sm" onClick={onCloseOverlay}>
+                  <span>{t.settings.closeHud}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="setting-row-block">
+            <div className="setting-row">
+              <span className="setting-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Gamepad2 size={15} strokeWidth={1.75} aria-hidden="true" />
+                {t.settings.gamepadRow}
+              </span>
+              <span className={`kv-val ${gamepadActive ? 'ok' : ''}`}>
+                {gamepadActive ? t.settings.gamepadConnected : t.settings.gamepadDisconnected}
+              </span>
+            </div>
+            <div className="setting-sub">{t.settings.gamepadChordsSub}</div>
+          </div>
+        </div>
+
+        {/* Capture & Export */}
         <div className="sheet-section">
           <div className="sheet-heading">{t.settings.accountSection}</div>
 
@@ -646,22 +593,6 @@ export function SettingsSheet({
           </div>
 
           <div className="setting-row">
-            <div className="setting-label">{t.settings.pobRow}</div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                restoreFocusOnCloseRef.current = false;
-                onClose();
-                onOpenPob2();
-              }}
-            >
-              <Upload size={13} strokeWidth={1.75} aria-hidden="true" />
-              <span>{t.gear.importPob}</span>
-            </button>
-          </div>
-
-          <div className="setting-row">
             <div className="setting-label">{t.settings.buildPlannerRow}</div>
             <button type="button" className="btn btn-sm" disabled={busy} onClick={onExportBuild}>
               <Download size={13} strokeWidth={1.75} aria-hidden="true" />
@@ -670,6 +601,7 @@ export function SettingsSheet({
           </div>
         </div>
 
+        {/* Language */}
         <div className="sheet-section">
           <div className="sheet-heading">{t.settings.languageSection}</div>
           <div className="setting-row">
@@ -692,6 +624,7 @@ export function SettingsSheet({
           </div>
         </div>
 
+        {/* System & Safety */}
         <div className="sheet-section">
           <div className="sheet-heading">{t.settings.systemSection}</div>
           <div className="setting-row">

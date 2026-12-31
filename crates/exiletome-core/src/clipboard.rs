@@ -1,4 +1,6 @@
-use crate::models::{DataSource, EquippedItem, GearSlot, ItemRarity};
+use crate::models::{
+    CapturedGem, CapturedStashItem, DataSource, EquippedItem, GearSlot, ItemRarity,
+};
 use chrono::Utc;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -10,24 +12,148 @@ pub enum ClipboardParseError {
     NotAPoeItem,
 }
 
+/// Universal parsed PoE 2 Ctrl+C capture covering Equipment, Gems, and all other items
+/// (Currency, Runes, Soul Cores, Waystones, Tablets, Relics, Uncut Gems, etc.).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedClipboardEntry {
+    Equipment(EquippedItem),
+    Gem(CapturedGem),
+    Other(CapturedStashItem),
+}
+
 fn number_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(\d+)").unwrap())
 }
 
-/// Quick check whether arbitrary clipboard text is an official PoE 2 Ctrl+C item export
+fn is_cannot_use_warning(line: &str) -> bool {
+    let lower = line.trim().to_lowercase();
+    lower.starts_with("you cannot use this item")
+        || lower.starts_with("você não pode usar este item")
+        || lower.starts_with("voce nao pode usar este item")
+}
+
+fn split_poe_sections(raw: &str) -> (bool, Vec<Vec<&str>>) {
+    let mut saw_separator = false;
+    let mut sections: Vec<Vec<&str>> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed == "--------" {
+            saw_separator = true;
+            if !current.is_empty() {
+                sections.push(std::mem::take(&mut current));
+            }
+        } else if !trimmed.is_empty() {
+            current.push(trimmed);
+        }
+    }
+    if !current.is_empty() {
+        sections.push(current);
+    }
+
+    (saw_separator, sections)
+}
+
+fn is_poe_header_line(line: &str) -> bool {
+    line.starts_with("Item Class:")
+        || line.starts_with("Classe do Item:")
+        || line.starts_with("Rarity:")
+        || line.starts_with("Raridade:")
+}
+
+struct ParsedClipboardHeader {
+    item_class: String,
+    rarity: ItemRarity,
+    header_names: Vec<String>,
+    body_start_idx: usize,
+}
+
+fn parse_clipboard_header(
+    sections: &[Vec<&str>],
+) -> Result<ParsedClipboardHeader, ClipboardParseError> {
+    if sections.is_empty() {
+        return Err(ClipboardParseError::NotAPoeItem);
+    }
+
+    let mut item_class = String::new();
+    let mut rarity = ItemRarity::Unknown;
+    let mut header_names: Vec<String> = Vec::new();
+    let mut saw_unusable_warning = false;
+
+    for line in &sections[0] {
+        if let Some(v) = line
+            .strip_prefix("Item Class:")
+            .or_else(|| line.strip_prefix("Classe do Item:"))
+        {
+            item_class = v.trim().to_string();
+        } else if let Some(v) = line
+            .strip_prefix("Rarity:")
+            .or_else(|| line.strip_prefix("Raridade:"))
+        {
+            rarity = parse_rarity(v);
+        } else if is_cannot_use_warning(line) {
+            saw_unusable_warning = true;
+        } else {
+            header_names.push((*line).to_string());
+        }
+    }
+
+    // PoE 2 inserts `"You cannot use this item. Its stats will be ignored"` in section 0 and places
+    // the item's header/name block in section 1. Pull them cleanly without leaking into mods/explicits.
+    let mut body_start_idx = 1usize;
+    if saw_unusable_warning && header_names.is_empty() && sections.len() > 1 {
+        for line in &sections[1] {
+            if let Some(v) = line
+                .strip_prefix("Item Class:")
+                .or_else(|| line.strip_prefix("Classe do Item:"))
+            {
+                if item_class.is_empty() {
+                    item_class = v.trim().to_string();
+                }
+            } else if let Some(v) = line
+                .strip_prefix("Rarity:")
+                .or_else(|| line.strip_prefix("Raridade:"))
+            {
+                if rarity == ItemRarity::Unknown {
+                    rarity = parse_rarity(v);
+                }
+            } else if !is_cannot_use_warning(line) {
+                header_names.push((*line).to_string());
+            }
+        }
+        body_start_idx = 2;
+    }
+
+    if item_class.is_empty() && rarity == ItemRarity::Unknown {
+        return Err(ClipboardParseError::NotAPoeItem);
+    }
+
+    Ok(ParsedClipboardHeader {
+        item_class,
+        rarity,
+        header_names,
+        body_start_idx,
+    })
+}
+
+/// Quick check whether arbitrary clipboard text is an official PoE 2 Ctrl+C item or gem export
 /// (supports both English and Portuguese game clients).
 pub fn is_poe_clipboard_item(text: &str) -> bool {
-    let trimmed = text.trim();
-    if !trimmed.contains("--------") {
+    let (saw_separator, sections) = split_poe_sections(text);
+    if !saw_separator || sections.is_empty() {
         return false;
     }
-    let has_class = trimmed.starts_with("Item Class:")
-        || trimmed.starts_with("Classe do Item:")
-        || trimmed.contains("\nItem Class:")
-        || trimmed.contains("\nClasse do Item:");
-    let has_rarity = trimmed.contains("Rarity:") || trimmed.contains("Raridade:");
-    has_class || has_rarity
+    if sections[0].iter().any(|l| is_poe_header_line(l)) {
+        return true;
+    }
+    if sections[0].iter().any(|l| is_cannot_use_warning(l)) {
+        if let Some(sec1) = sections.get(1) {
+            return sec1.iter().any(|l| is_poe_header_line(l));
+        }
+    }
+    false
 }
 
 fn parse_rarity(val: &str) -> ItemRarity {
@@ -46,6 +172,83 @@ fn parse_rarity(val: &str) -> ItemRarity {
 /// (excluding Currency, Gems, Waystones, and unmapped items).
 pub fn is_equippable_item(item: &EquippedItem) -> bool {
     !matches!(item.rarity, ItemRarity::Currency | ItemRarity::Gem) && item.slot != GearSlot::Unknown
+}
+
+fn is_gem_class(item_class: &str, name: &str, rarity: &ItemRarity) -> bool {
+    if matches!(rarity, ItemRarity::Gem) {
+        return true;
+    }
+    let cls = item_class.to_lowercase();
+    let lower_name = name.to_lowercase();
+    cls.contains("skill gem")
+        || cls.contains("support gem")
+        || cls.contains("spirit gem")
+        || cls.contains("uncut")
+        || cls.contains("gema")
+        || lower_name.contains("uncut skill gem")
+        || lower_name.contains("uncut support gem")
+        || lower_name.contains("uncut spirit gem")
+        || lower_name.contains("gema bruta")
+        || lower_name.contains("gema de reforço bruta")
+}
+
+fn infer_gem_kind(item_class: &str, name: &str) -> &'static str {
+    let cls = item_class.to_lowercase();
+    let lower_name = name.to_lowercase();
+    if cls.contains("uncut") || lower_name.contains("uncut") || lower_name.contains("bruta") {
+        "uncut"
+    } else if cls.contains("support") || cls.contains("reforço") || cls.contains("reforco") {
+        "support"
+    } else if cls.contains("spirit") || cls.contains("espírito") || cls.contains("espirito") {
+        "spirit"
+    } else if cls.contains("skill") || cls.contains("habilidade") || cls.contains("gema") {
+        "active"
+    } else {
+        "unknown"
+    }
+}
+
+fn infer_stash_category(item_class: &str, rarity: &ItemRarity, slot: &GearSlot) -> &'static str {
+    if matches!(rarity, ItemRarity::Gem) {
+        return "gem";
+    }
+    let cls = item_class.to_lowercase();
+    if cls.contains("waystone")
+        || cls.contains("pedra de guia")
+        || cls.contains("tablet")
+        || cls.contains("tábua")
+        || cls.contains("tabua")
+    {
+        "waystone"
+    } else if cls.contains("rune")
+        || cls.contains("runa")
+        || cls.contains("soul core")
+        || cls.contains("núcleo de alma")
+        || cls.contains("nucleo de alma")
+        || cls.contains("socketable")
+        || cls.contains("encaixável")
+    {
+        "rune"
+    } else if cls.contains("relic") || cls.contains("relíquia") || cls.contains("reliquia") {
+        "relic"
+    } else if matches!(rarity, ItemRarity::Currency)
+        || cls.contains("currency")
+        || cls.contains("moeda")
+        || cls.contains("omen")
+        || cls.contains("presságio")
+        || cls.contains("catalyst")
+        || cls.contains("catalisador")
+        || cls.contains("distilled")
+        || cls.contains("destilado")
+        || cls.contains("essence")
+        || cls.contains("essência")
+    {
+        "currency"
+    } else if *slot != GearSlot::Unknown {
+        "equipment"
+    } else {
+        "other"
+    }
 }
 
 /// Infers the most likely equipment slot from a PoE 2 item class (EN or PT-BR).
@@ -149,6 +352,24 @@ pub fn infer_slot_from_class(item_class: &str, name: &str) -> GearSlot {
     }
 }
 
+fn make_entry_id(prefix: &str, name: &str) -> String {
+    let slug: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .chars()
+        .take(36)
+        .collect();
+    let rand_suffix: u32 = rand::random();
+    if slug.is_empty() {
+        format!("{prefix}-{rand_suffix:08x}")
+    } else {
+        format!("{prefix}-{slug}-{rand_suffix:08x}")
+    }
+}
+
 /// Parses an official PoE 2 `Ctrl+C` / `Ctrl+Alt+C` item text block into an `EquippedItem`.
 pub fn parse_poe2_clipboard_item(
     raw: &str,
@@ -159,40 +380,17 @@ pub fn parse_poe2_clipboard_item(
     }
 
     let normalized = raw.replace("\r\n", "\n");
-    let sections: Vec<Vec<&str>> = normalized
-        .split("--------")
-        .map(|sec| {
-            sec.lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .collect::<Vec<_>>()
-        })
-        .filter(|sec| !sec.is_empty())
-        .collect();
-
-    if sections.is_empty() {
+    let (saw_separator, sections) = split_poe_sections(&normalized);
+    if !saw_separator || sections.is_empty() {
         return Err(ClipboardParseError::NotAPoeItem);
     }
 
-    let mut item_class = String::new();
-    let mut rarity = ItemRarity::Unknown;
-    let mut header_names: Vec<String> = Vec::new();
-
-    for line in &sections[0] {
-        if let Some(v) = line
-            .strip_prefix("Item Class:")
-            .or_else(|| line.strip_prefix("Classe do Item:"))
-        {
-            item_class = v.trim().to_string();
-        } else if let Some(v) = line
-            .strip_prefix("Rarity:")
-            .or_else(|| line.strip_prefix("Raridade:"))
-        {
-            rarity = parse_rarity(v);
-        } else {
-            header_names.push((*line).to_string());
-        }
-    }
+    let ParsedClipboardHeader {
+        item_class,
+        rarity,
+        header_names,
+        body_start_idx,
+    } = parse_clipboard_header(&sections)?;
 
     let (name, base_type) = match header_names.len() {
         0 => ("Unknown Item".to_string(), item_class.clone()),
@@ -210,7 +408,7 @@ pub fn parse_poe2_clipboard_item(
 
     let num_re = number_regex();
 
-    for sec in sections.iter().skip(1) {
+    for sec in sections.iter().skip(body_start_idx) {
         let first = sec[0];
 
         // Item level section
@@ -305,6 +503,7 @@ pub fn parse_poe2_clipboard_item(
                 && *l != "Corrompido"
                 && *l != "Unidentified"
                 && *l != "Não Identificado"
+                && !is_cannot_use_warning(l)
             {
                 explicits.push((*l).to_string());
             }
@@ -330,4 +529,162 @@ pub fn parse_poe2_clipboard_item(
         source: DataSource::Clipboard,
         captured_at: Utc::now(),
     })
+}
+
+/// Parses a PoE 2 Skill / Spirit / Support / Uncut Gem exported via `Ctrl+C` (EN or PT-BR).
+pub fn parse_poe2_clipboard_gem(raw: &str) -> Result<CapturedGem, ClipboardParseError> {
+    if !is_poe_clipboard_item(raw) {
+        return Err(ClipboardParseError::NotAPoeItem);
+    }
+    let item = parse_poe2_clipboard_item(raw, None)?;
+    if !is_gem_class(&item.item_class, &item.name, &item.rarity) {
+        return Err(ClipboardParseError::NotAPoeItem);
+    }
+
+    let normalized = raw.replace("\r\n", "\n");
+    let (saw_separator, sections) = split_poe_sections(&normalized);
+    if !saw_separator || sections.is_empty() {
+        return Err(ClipboardParseError::NotAPoeItem);
+    }
+    let header = parse_clipboard_header(&sections)?;
+    let body_start_idx = header.body_start_idx;
+
+    let num_re = number_regex();
+    let mut level: Option<u32> = None;
+    let mut quality: Option<u32> = item.quality;
+    let mut tags: Vec<String> = Vec::new();
+    let mut cost: Option<String> = None;
+    let mut cast_time: Option<String> = None;
+    let mut mods: Vec<String> = Vec::new();
+
+    for (sec_idx, sec) in sections.iter().enumerate().skip(body_start_idx) {
+        let first = sec[0];
+        if first.starts_with("Requirements:")
+            || first.starts_with("Requisitos:")
+            || first.starts_with("Requires:")
+            || first.starts_with("Requer:")
+            || first.starts_with("Place into")
+            || first.starts_with("Coloque em")
+            || first.starts_with("Right click")
+            || first.starts_with("Clique com o botão direito")
+        {
+            continue;
+        }
+
+        // First body section on PoE 2 gems usually contains comma-separated tags + Level + Cost + Cast Time
+        let mut is_meta_sec = false;
+        for (line_idx, l) in sec.iter().enumerate() {
+            if is_cannot_use_warning(l) {
+                continue;
+            }
+            if l.starts_with("Level:") || l.starts_with("Nível:") {
+                if let Some(cap) = num_re.captures(l) {
+                    level = cap[1].parse::<u32>().ok();
+                }
+                is_meta_sec = true;
+            } else if l.starts_with("Quality:") || l.starts_with("Qualidade:") {
+                if let Some(cap) = num_re.captures(l) {
+                    quality = cap[1].parse::<u32>().ok();
+                }
+                is_meta_sec = true;
+            } else if l.starts_with("Cost:")
+                || l.starts_with("Custo:")
+                || l.starts_with("Mana Cost:")
+                || l.starts_with("Custo de Mana:")
+                || l.starts_with("Reservation:")
+                || l.starts_with("Reserva:")
+                || l.starts_with("Cost Multiplier:")
+                || l.starts_with("Multiplicador de Custo:")
+            {
+                cost = Some((*l).to_string());
+                is_meta_sec = true;
+            } else if l.starts_with("Cast Time:") || l.starts_with("Tempo de Conjuração:") {
+                cast_time = Some((*l).to_string());
+                is_meta_sec = true;
+            } else if sec_idx == body_start_idx
+                && line_idx == 0
+                && l.contains(',')
+                && !l.contains(':')
+            {
+                tags = l
+                    .split(',')
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                is_meta_sec = true;
+            } else if !is_meta_sec && !(l.starts_with('{') && l.ends_with('}')) {
+                mods.push((*l).to_string());
+            }
+        }
+    }
+
+    // Also inspect name for `(Level N)` / `(Nível N)` on Uncut Gems
+    if level.is_none() {
+        if let Some(cap) = num_re.captures(&item.name) {
+            level = cap[1].parse::<u32>().ok();
+        }
+    }
+
+    let kind = infer_gem_kind(&item.item_class, &item.name).to_string();
+    Ok(CapturedGem {
+        id: make_entry_id("gem", &item.name),
+        name: item.name,
+        kind,
+        item_class: item.item_class,
+        level,
+        quality,
+        tags,
+        cost,
+        cast_time,
+        requirements: item.requirements,
+        mods,
+        raw_text: Some(raw.to_string()),
+        source: DataSource::Clipboard,
+        captured_at: Utc::now(),
+    })
+}
+
+/// Universal PoE 2 `Ctrl+C` parser: classifies any copied PoE 2 entity into Equipment, Gem, or Other
+/// (Currency, Runes, Soul Cores, Waystones, Tablets, Relics, etc.) without dropping anything.
+pub fn parse_poe2_clipboard_any(
+    raw: &str,
+    slot_override: Option<GearSlot>,
+) -> Result<ParsedClipboardEntry, ClipboardParseError> {
+    let mut item = parse_poe2_clipboard_item(raw, slot_override)?;
+
+    if is_gem_class(&item.item_class, &item.name, &item.rarity) {
+        if let Ok(gem) = parse_poe2_clipboard_gem(raw) {
+            return Ok(ParsedClipboardEntry::Gem(gem));
+        }
+    }
+
+    if is_equippable_item(&item) {
+        return Ok(ParsedClipboardEntry::Equipment(item));
+    }
+
+    if matches!(item.rarity, ItemRarity::Currency | ItemRarity::Gem) {
+        item.slot = GearSlot::Unknown;
+    }
+
+    let category = infer_stash_category(&item.item_class, &item.rarity, &item.slot).to_string();
+    let stash_item = CapturedStashItem {
+        id: make_entry_id(&category, &item.name),
+        category,
+        slot: item.slot,
+        item_class: item.item_class,
+        rarity: item.rarity,
+        name: item.name,
+        base_type: item.base_type,
+        item_level: item.item_level,
+        quality: item.quality,
+        sockets: item.sockets,
+        requirements: item.requirements,
+        implicits: item.implicits,
+        explicits: item.explicits,
+        runes_and_enchants: item.runes_and_enchants,
+        raw_text: item.raw_text,
+        source: DataSource::Clipboard,
+        captured_at: item.captured_at,
+    };
+    Ok(ParsedClipboardEntry::Other(stash_item))
 }

@@ -3,6 +3,8 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Gamepad2,
+  Layers,
   RefreshCw,
   Settings,
   X,
@@ -10,41 +12,56 @@ import {
 import {
   captureClipboardItem,
   checkApiHealth,
+  closeOverlayWindow,
   copyToClipboard,
+  deleteTriageDrop,
+  equipTriageDrop,
+  evaluateVisionImageBase64,
   exportBuildPlanner,
+  fetchAiStatus,
+  fetchLedger,
   fetchSnapshot,
   fetchStatus,
-  importPob2,
-  openExternalUrl,
+  launchCliLogin,
+  openOverlayWindow,
   probeApiHealth,
+  removeCapturedGem,
   removeEquippedItem,
+  resetCharacterLedger,
+  scanScreenNow,
+  sendStrategistChat,
+  setCaptureMode,
   setClipboardWatcher,
   subscribeLiveEvents,
   syncClientLogNow,
+  testAiConnection,
+  toggleLedgerPassive,
+  updateAiConfig,
 } from './api';
 import { BrandMark } from './components/BrandMark';
 import { EquipmentPaperdoll } from './components/EquipmentPaperdoll';
-import {
-  PasteItemDialog,
-  Pob2Dialog,
-  SettingsSheet,
-} from './components/Modals';
+import { PasteItemDialog, SettingsSheet } from './components/Modals';
 import { PassivesView } from './components/PassivesView';
+import { StrategistView } from './components/StrategistView';
 import { UI_COPY } from './i18n';
 import {
+  AiConfigUpdate,
+  AiProviderKind,
+  AiPublicStatus,
+  CaptureMode,
+  CharacterLedger,
   GearSlot,
   Language,
   LiveCharacterSnapshot,
+  OverlayMode,
   RuntimeStatus,
 } from './types';
 
-type TabId = 'character' | 'passives';
-type ActiveOverlay = 'pob' | 'paste' | 'settings' | null;
-
-const POB2_COMMUNITY_URL = 'https://pathofbuilding.community/';
+type TabId = 'character' | 'strategist' | 'passives';
+type ActiveOverlay = 'paste' | 'settings' | null;
 
 const EMPTY_SNAPSHOT: LiveCharacterSnapshot = {
-  schema_version: 1,
+  schema_version: 2,
   updated_at: '',
   character: {
     character_name: null,
@@ -63,24 +80,64 @@ const EMPTY_SNAPSHOT: LiveCharacterSnapshot = {
   oauth_passive_hashes: [],
   equipped_items: {},
   skill_groups: [],
+  captured_gems: [],
   recent_events: [],
   active_sources: [],
 };
 
+const LANG_STORAGE_KEY = 'exiletome.lang';
+
+function readStoredLang(): Language {
+  try {
+    const stored = window.localStorage.getItem(LANG_STORAGE_KEY);
+    if (stored === 'en' || stored === 'pt-BR') return stored;
+  } catch {
+    // ignore storage errors in restricted webviews
+  }
+  return 'pt-BR';
+}
+
 export function App() {
-  const [lang, setLang] = useState<Language>('en');
+  const [lang, setLangState] = useState<Language>(readStoredLang);
+  const langRef = useRef<Language>(lang);
+  langRef.current = lang;
+  const aiStatusSeqRef = useRef(0);
+  const setLang = useCallback((next: Language) => {
+    setLangState(next);
+    langRef.current = next;
+    try {
+      window.localStorage.setItem(LANG_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+    const aiSeqBefore = ++aiStatusSeqRef.current;
+    void updateAiConfig({ response_language: next })
+      .then((nextAi) => {
+        if (aiStatusSeqRef.current === aiSeqBefore) {
+          setAiStatus(nextAi);
+        }
+      })
+      .catch(() => {
+        // ignore transient backend unavailability during startup
+      });
+  }, []);
   const [tab, setTab] = useState<TabId>('character');
   const [snapshot, setSnapshot] = useState<LiveCharacterSnapshot>(EMPTY_SNAPSHOT);
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
+  const [aiStatus, setAiStatus] = useState<AiPublicStatus | null>(null);
+  const [ledger, setLedger] = useState<CharacterLedger | null>(null);
   const [apiOnline, setApiOnline] = useState(false);
+  const [webGamepadConnected, setWebGamepadConnected] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [evaluatingLabel, setEvaluatingLabel] = useState<string | null>(null);
+  const [forceSetupStep, setForceSetupStep] = useState<1 | 2 | 3 | null>(null);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
 
   const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null);
   const [pasteSlot, setPasteSlot] = useState<GearSlot | undefined>(undefined);
   const [activityExpanded, setActivityExpanded] = useState(false);
 
-  const pobOpen = activeOverlay === 'pob';
   const pasteOpen = activeOverlay === 'paste';
   const settingsOpen = activeOverlay === 'settings';
 
@@ -88,13 +145,11 @@ export function App() {
   const latestApiErrorRef = useRef<string | null>(null);
   const statusEventSeqRef = useRef(0);
   const snapshotEventSeqRef = useRef(0);
+  const ledgerEventSeqRef = useRef(0);
   const healthProbeSeqRef = useRef(0);
   const removingItemRef = useRef(false);
   const togglingCtrlCRef = useRef(false);
-  const activeOverlayRef = useRef<ActiveOverlay>(null);
-  activeOverlayRef.current = activeOverlay;
   const settingsBtnRef = useRef<HTMLButtonElement>(null);
-  const dialogReturnFocusRef = useRef<HTMLElement | null>(null);
 
   const t = UI_COPY[lang];
 
@@ -102,15 +157,20 @@ export function App() {
     setToast({ text, isError });
     window.setTimeout(() => {
       setToast((prev) => (prev?.text === text ? null : prev));
-    }, 4200);
+    }, 4500);
   }, []);
 
   const refreshStatusAndHealth = useCallback(
     async (withStartupRetry = false, notifyError = false, isCancelled?: () => boolean) => {
       const statusSeqAtStart = statusEventSeqRef.current;
+      const aiSeqAtStart = aiStatusSeqRef.current;
       try {
-        const st = await fetchStatus();
-        if (isCancelled?.() || statusEventSeqRef.current !== statusSeqAtStart) return;
+        const [st, ai] = await Promise.all([fetchStatus(), fetchAiStatus().catch(() => null)]);
+        if (isCancelled?.()) return;
+        if (ai && aiStatusSeqRef.current === aiSeqAtStart) {
+          setAiStatus(ai);
+        }
+        if (statusEventSeqRef.current !== statusSeqAtStart) return;
         latestApiErrorRef.current = st.api_error ?? null;
         setStatus(st);
         if (st.api_error) {
@@ -145,11 +205,24 @@ export function App() {
     async (isCancelled?: () => boolean) => {
       const statusSeqAtStart = statusEventSeqRef.current;
       const snapshotSeqAtStart = snapshotEventSeqRef.current;
+      const ledgerSeqAtStart = ledgerEventSeqRef.current;
+      const aiSeqAtStart = aiStatusSeqRef.current;
       try {
-        const [st, snap] = await Promise.all([fetchStatus(), fetchSnapshot()]);
+        const [st, snap, led, ai] = await Promise.all([
+          fetchStatus(),
+          fetchSnapshot(),
+          fetchLedger().catch(() => null),
+          fetchAiStatus().catch(() => null),
+        ]);
         if (isCancelled?.()) return;
         if (snapshotEventSeqRef.current === snapshotSeqAtStart) {
           setSnapshot(snap);
+        }
+        if (led && ledgerEventSeqRef.current === ledgerSeqAtStart) {
+          setLedger(led);
+        }
+        if (ai && aiStatusSeqRef.current === aiSeqAtStart) {
+          setAiStatus(ai);
         }
         if (statusEventSeqRef.current !== statusSeqAtStart) return;
         latestApiErrorRef.current = st.api_error ?? null;
@@ -185,17 +258,46 @@ export function App() {
     const isCancelled = () => cancelled;
 
     refreshAll(isCancelled);
-    const unsub = subscribeLiveEvents(
-      (nextSnap) => {
+    const unsub = subscribeLiveEvents({
+      onSnapshot: (nextSnap) => {
         if (cancelled) return;
         snapshotEventSeqRef.current += 1;
         setSnapshot(nextSnap);
       },
-      (info) => {
+      onLedger: (nextLedger) => {
+        if (cancelled) return;
+        ledgerEventSeqRef.current += 1;
+        setLedger(nextLedger);
+      },
+      onClipboardCaptured: (info) => {
         if (cancelled) return;
         showToast(`${info.name} (${info.slot})`);
       },
-      (nextStatus) => {
+      onEvaluatingDrop: (info) => {
+        if (cancelled) return;
+        setEvaluatingLabel(info.name);
+      },
+      onDropEvaluated: (ev) => {
+        if (cancelled) return;
+        setEvaluatingLabel(null);
+        showToast(`${ev.verdict} (${ev.score}) — ${ev.item.name}`);
+      },
+      onLevelUpAlert: (alert) => {
+        if (cancelled) return;
+        const currentLang = langRef.current;
+        const banner = UI_COPY[currentLang].overlay.levelUpBanner;
+        const nextNode =
+          currentLang === 'pt-BR'
+            ? alert.next_passive_pt || alert.next_passive_en
+            : alert.next_passive_en || alert.next_passive_pt;
+        showToast(nextNode ? `${banner} ${nextNode}` : banner);
+      },
+      onAiError: (info) => {
+        if (cancelled) return;
+        setEvaluatingLabel(null);
+        showToast(info.error, true);
+      },
+      onStatus: (nextStatus) => {
         if (cancelled) return;
         statusEventSeqRef.current += 1;
         latestApiErrorRef.current = nextStatus.api_error ?? null;
@@ -217,16 +319,35 @@ export function App() {
           setApiOnline(false);
         }
       },
-    );
+    });
 
     const onFocus = () => {
       void refreshStatusAndHealth(false, false, isCancelled);
     };
     window.addEventListener('focus', onFocus);
 
+    // Web Gamepad API cross-platform controller detection
+    const checkWebGamepads = () => {
+      const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
+      setWebGamepadConnected(Array.from(pads).some(Boolean));
+    };
+    checkWebGamepads();
+    window.addEventListener('gamepadconnected', checkWebGamepads);
+    window.addEventListener('gamepaddisconnected', checkWebGamepads);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === LANG_STORAGE_KEY && (e.newValue === 'en' || e.newValue === 'pt-BR')) {
+        langRef.current = e.newValue;
+        setLangState(e.newValue);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+
     return () => {
       cancelled = true;
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('gamepadconnected', checkWebGamepads);
+      window.removeEventListener('gamepaddisconnected', checkWebGamepads);
+      window.removeEventListener('storage', onStorage);
       unsub();
     };
   }, [refreshAll, refreshStatusAndHealth, showToast]);
@@ -240,6 +361,12 @@ export function App() {
         snapshotEventSeqRef.current += 1;
         setSnapshot(next);
       }
+      const ledgerSeqBeforeFetch = ledgerEventSeqRef.current;
+      const led = await fetchLedger().catch(() => null);
+      if (led && ledgerEventSeqRef.current === ledgerSeqBeforeFetch) {
+        ledgerEventSeqRef.current += 1;
+        setLedger(led);
+      }
       showToast(t.toasts.synced);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
@@ -250,7 +377,7 @@ export function App() {
 
   const handleCopyJson = async () => {
     try {
-      await copyToClipboard(JSON.stringify(snapshot, null, 2));
+      await copyToClipboard(JSON.stringify({ snapshot, ledger }, null, 2));
       showToast(t.toasts.copiedJson);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
@@ -276,21 +403,83 @@ export function App() {
     }
   };
 
-  const handleCaptureClipboard = async (rawText: string, slotOverride?: string) => {
-    setBusy(true);
+  const handleChangeCaptureMode = async (mode: CaptureMode) => {
     try {
-      const res = await captureClipboardItem(rawText, slotOverride);
-      const snapshotSeqBeforeFetch = snapshotEventSeqRef.current;
-      const snap = await fetchSnapshot();
-      if (snapshotEventSeqRef.current === snapshotSeqBeforeFetch) {
-        snapshotEventSeqRef.current += 1;
-        setSnapshot(snap);
+      const next = await setCaptureMode(mode);
+      statusEventSeqRef.current += 1;
+      setStatus((prev) => (prev ? { ...prev, capture_mode: next } : prev));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleCaptureClipboard = async (
+    rawText: string,
+    slotOverride?: string,
+    mode?: CaptureMode,
+  ) => {
+    setBusy(true);
+    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    try {
+      const res = await captureClipboardItem(rawText, slotOverride, mode);
+      if (res.kind === 'evaluated' && res.evaluation && res.ledger) {
+        if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+          setLedger(res.ledger);
+        }
+        showToast(`${res.evaluation.verdict} (${res.evaluation.score}) — ${res.evaluation.item.name}`);
+      } else {
+        const snapshotSeqBeforeFetch = snapshotEventSeqRef.current;
+        const snap = await fetchSnapshot();
+        if (snapshotEventSeqRef.current === snapshotSeqBeforeFetch) {
+          snapshotEventSeqRef.current += 1;
+          setSnapshot(snap);
+        }
+        const label = res.item?.name ?? res.gem?.name ?? 'Captured';
+        showToast(`${label} (${res.slot ?? 'Gem'})`);
       }
-      showToast(`${res.item.name} (${res.slot})`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
       throw err;
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEvaluateImage = async (imageBase64: string, mimeType: string) => {
+    setBusy(true);
+    setEvaluatingLabel('Vision');
+    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    try {
+      const res = await evaluateVisionImageBase64(imageBase64, mimeType);
+      if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+        setLedger(res.ledger);
+      }
+      showToast(`${res.evaluation.verdict} (${res.evaluation.score}) — ${res.evaluation.item.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+      throw err;
+    } finally {
+      setEvaluatingLabel(null);
+      setBusy(false);
+    }
+  };
+
+  const handleScanScreen = async () => {
+    setBusy(true);
+    setEvaluatingLabel('Screen Scan');
+    try {
+      const ev = await scanScreenNow();
+      const ledgerSeqBeforeFetch = ledgerEventSeqRef.current;
+      const led = await fetchLedger().catch(() => null);
+      if (led && ledgerEventSeqRef.current === ledgerSeqBeforeFetch) {
+        ledgerEventSeqRef.current += 1;
+        setLedger(led);
+      }
+      showToast(`${ev.verdict} (${ev.score}) — ${ev.item.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setEvaluatingLabel(null);
       setBusy(false);
     }
   };
@@ -315,21 +504,151 @@ export function App() {
     }
   };
 
-  const handleImportPob2 = async (input: string) => {
+  const handleRemoveGem = async (gemId: string) => {
+    if (busy) return;
     setBusy(true);
-    const snapshotSeqBefore = snapshotEventSeqRef.current;
     try {
-      const res = await importPob2(input);
-      if (snapshotEventSeqRef.current === snapshotSeqBefore) {
+      await removeCapturedGem(gemId);
+      const snapshotSeqBeforeFetch = snapshotEventSeqRef.current;
+      const snap = await fetchSnapshot();
+      if (snapshotEventSeqRef.current === snapshotSeqBeforeFetch) {
         snapshotEventSeqRef.current += 1;
+        setSnapshot(snap);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEquipTriage = async (evalId: string) => {
+    setBusy(true);
+    const snapSeqBefore = ++snapshotEventSeqRef.current;
+    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    try {
+      const res = await equipTriageDrop(evalId);
+      if (snapshotEventSeqRef.current === snapSeqBefore) {
         setSnapshot(res.snapshot);
       }
-      showToast(t.toasts.pobImported);
+      if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+        setLedger(res.ledger);
+      }
+      showToast(t.toasts.equippedDrop);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteTriage = async (evalId: string) => {
+    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    try {
+      const next = await deleteTriageDrop(evalId);
+      if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+        setLedger(next);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleSaveAiConfig = async (update: AiConfigUpdate) => {
+    setBusy(true);
+    const aiSeqBefore = ++aiStatusSeqRef.current;
+    try {
+      const nextAi = await updateAiConfig(update);
+      if (aiStatusSeqRef.current === aiSeqBefore) {
+        setAiStatus(nextAi);
+      }
+      showToast(t.toasts.providerSaved);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
       throw err;
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleLaunchCliLogin = async (provider: AiProviderKind) => {
+    try {
+      const res = await launchCliLogin(provider);
+      showToast(res.message);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleSendChat = async (message: string, isInitialSetup = false) => {
+    setAiBusy(true);
+    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    try {
+      const res = await sendStrategistChat(message, isInitialSetup);
+      if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+        setLedger(res.ledger);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+      throw err;
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleToggleRoadmapPassive = async (id: string) => {
+    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    try {
+      const next = await toggleLedgerPassive(id);
+      if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+        setLedger(next);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleResetLedger = async () => {
+    setBusy(true);
+    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    try {
+      const next = await resetCharacterLedger();
+      if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+        setLedger(next);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleOverlay = async () => {
+    try {
+      if (status?.overlay_open) {
+        await closeOverlayWindow();
+      } else {
+        const mode: OverlayMode = status?.overlay_mode === 'dock' ? 'dock' : 'overlay';
+        await openOverlayWindow(mode);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleOpenOverlayMode = async (mode: OverlayMode) => {
+    try {
+      await openOverlayWindow(mode);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleCloseOverlay = async () => {
+    try {
+      await closeOverlayWindow();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
     }
   };
 
@@ -348,12 +667,7 @@ export function App() {
     }
   };
 
-  const handleOpenPob2Website = () => {
-    void openExternalUrl(POB2_COMMUNITY_URL).catch((err) => {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    });
-  };
-
+  const gamepadActive = Boolean(status?.gamepad_connected) || webGamepadConnected;
   const passiveCount =
     Object.keys(snapshot.allocated_passives).length ||
     (snapshot.oauth_passive_hashes?.length ?? 0);
@@ -364,7 +678,7 @@ export function App() {
       char.level != null ||
       passiveCount > 0 ||
       Object.keys(snapshot.equipped_items).length > 0 ||
-      snapshot.skill_groups.length > 0,
+      (snapshot.captured_gems?.length ?? 0) > 0,
   );
   const charMetaItems: Array<{ key: string; node: ReactNode }> = [];
   if (char.class_or_ascendancy) {
@@ -413,6 +727,15 @@ export function App() {
             </button>
             <button
               type="button"
+              className={`tab-btn ${tab === 'strategist' ? 'active' : ''}`}
+              aria-current={tab === 'strategist' ? 'page' : undefined}
+              onClick={() => setTab('strategist')}
+            >
+              <span>{t.nav.strategist}</span>
+              {ledger?.setup_completed && <span className="tab-count">AI</span>}
+            </button>
+            <button
+              type="button"
               className={`tab-btn ${tab === 'passives' ? 'active' : ''}`}
               aria-current={tab === 'passives' ? 'page' : undefined}
               onClick={() => setTab('passives')}
@@ -424,6 +747,22 @@ export function App() {
         </div>
 
         <div className="topbar-right">
+          {gamepadActive && (
+            <span className="chip ok" title={t.settings.gamepadChordsSub}>
+              <Gamepad2 size={13} strokeWidth={1.75} style={{ marginRight: 4 }} aria-hidden="true" />
+              {t.status.gamepadReady}
+            </span>
+          )}
+
+          <button
+            type="button"
+            className={`btn btn-sm ${status?.overlay_open ? 'btn-ok' : ''}`}
+            onClick={() => void handleToggleOverlay()}
+          >
+            <Layers size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>{t.nav.hud}</span>
+          </button>
+
           <div
             className={`live-indicator ${apiOnline ? 'online' : 'offline'}`}
             title={char.last_log_timestamp ?? undefined}
@@ -476,7 +815,6 @@ export function App() {
         <div className="workspace-inner">
           {tab === 'character' && (
             <>
-              {/* Compact Character Identity Strip */}
               <section className="char-header" aria-label="Character summary">
                 {hasCharacter ? (
                   <>
@@ -488,6 +826,7 @@ export function App() {
                             {t.character.levelShort} {char.level}
                           </span>
                         )}
+                        {ledger?.archetype && <span className="chip accent">{ledger.archetype}</span>}
                       </div>
                       {charMetaItems.length > 0 && (
                         <div className="char-meta-row">
@@ -516,31 +855,37 @@ export function App() {
                 )}
               </section>
 
-              {/* Focal Artifact: Interactive PoE 2 Equipment Paperdoll + Inspector */}
               <EquipmentPaperdoll
                 lang={lang}
                 snapshot={snapshot}
+                ledger={ledger}
                 status={status}
                 busy={busy}
+                evaluatingLabel={evaluatingLabel}
                 onToggleCtrlCWatcher={handleToggleCtrlCWatcher}
-                onOpenPob2={() => {
-                  dialogReturnFocusRef.current = null;
-                  setActiveOverlay('pob');
-                }}
+                onChangeCaptureMode={handleChangeCaptureMode}
+                onScanScreen={handleScanScreen}
                 onOpenManualPaste={(slot) => {
                   setPasteSlot(slot);
                   setActiveOverlay('paste');
                 }}
                 onRemoveItem={handleRemoveItem}
+                onRemoveGem={handleRemoveGem}
+                onEquipTriage={handleEquipTriage}
+                onDeleteTriage={handleDeleteTriage}
               />
 
-              {/* Compact Collapsible Live Activity Log (tucked quietly at bottom) */}
               {snapshot.recent_events.length > 0 && (
                 <section className="panel" style={{ gap: activityExpanded ? 10 : 0 }}>
                   <button
                     type="button"
                     className="btn btn-ghost"
-                    style={{ justifyContent: 'space-between', width: '100%', padding: '0 4px', height: 28 }}
+                    style={{
+                      justifyContent: 'space-between',
+                      width: '100%',
+                      padding: '0 4px',
+                      height: 28,
+                    }}
                     aria-expanded={activityExpanded}
                     onClick={() => setActivityExpanded((v) => !v)}
                   >
@@ -573,54 +918,70 @@ export function App() {
             </>
           )}
 
+          {tab === 'strategist' && (
+            <StrategistView
+              lang={lang}
+              snapshot={snapshot}
+              status={status}
+              aiStatus={aiStatus}
+              ledger={ledger}
+              busy={busy}
+              aiBusy={aiBusy}
+              forceSetupStep={forceSetupStep}
+              onClearForceSetupStep={() => setForceSetupStep(null)}
+              onSaveAiConfig={handleSaveAiConfig}
+              onLaunchCliLogin={handleLaunchCliLogin}
+              onTestAi={testAiConnection}
+              onToggleCtrlCWatcher={handleToggleCtrlCWatcher}
+              onEnsureEquipMode={() => void handleChangeCaptureMode('equip')}
+              onScanScreen={handleScanScreen}
+              onSendChat={handleSendChat}
+              onToggleRoadmapPassive={handleToggleRoadmapPassive}
+              onResetLedger={handleResetLedger}
+            />
+          )}
+
           {tab === 'passives' && (
             <PassivesView
               lang={lang}
               snapshot={snapshot}
+              ledger={ledger}
               busy={busy}
               onExportBuild={handleExportBuild}
+              onToggleRoadmapPassive={handleToggleRoadmapPassive}
+              onOpenStrategist={() => setTab('strategist')}
             />
           )}
         </div>
       </main>
 
-      {/* Focused Modals & Settings Slide-Over */}
-      <Pob2Dialog
-        open={pobOpen}
-        lang={lang}
-        busy={busy}
-        returnFocusRef={dialogReturnFocusRef}
-        onClose={() => {
-          setActiveOverlay((prev) => (prev === 'pob' ? null : prev));
-          if (activeOverlayRef.current === 'pob') {
-            dialogReturnFocusRef.current = null;
-          }
-        }}
-        onImport={handleImportPob2}
-        onOpenPob2Website={handleOpenPob2Website}
-      />
-
       <PasteItemDialog
         open={pasteOpen}
         lang={lang}
         defaultSlot={pasteSlot}
+        captureMode={status?.capture_mode ?? 'equip'}
         busy={busy}
         onClose={() => setActiveOverlay((prev) => (prev === 'paste' ? null : prev))}
         onCapture={handleCaptureClipboard}
+        onEvaluateImage={handleEvaluateImage}
       />
 
       <SettingsSheet
         open={settingsOpen}
         lang={lang}
         status={status}
+        aiStatus={aiStatus}
         apiOnline={apiOnline}
+        gamepadActive={gamepadActive}
         busy={busy}
         onClose={() => setActiveOverlay((prev) => (prev === 'settings' ? null : prev))}
         onSetLang={setLang}
-        onOpenPob2={() => {
-          dialogReturnFocusRef.current = settingsBtnRef.current;
-          setActiveOverlay('pob');
+        onConfigureAi={() => {
+          setTab('strategist');
+          setForceSetupStep(1);
         }}
+        onOpenOverlay={handleOpenOverlayMode}
+        onCloseOverlay={handleCloseOverlay}
         onExportBuild={handleExportBuild}
         onToggleCtrlC={handleToggleCtrlCWatcher}
         onCopyJson={handleCopyJson}

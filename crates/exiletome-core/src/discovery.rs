@@ -9,9 +9,10 @@ const POE2_STEAM_APP_ID: &str = "2694490";
 /// Strictly read-only inspection of standard Steam / Standalone / Proton paths.
 pub fn discover_poe2_paths() -> DiscoveredPaths {
     let snapshot_file_path = default_snapshot_path().to_string_lossy().to_string();
+    let ledger_file_path = default_ledger_path().to_string_lossy().to_string();
+    let ai_config_path = default_ai_config_path().to_string_lossy().to_string();
     let mut client_log_path: Option<PathBuf> = None;
     let mut build_planner_dir: Option<PathBuf> = None;
-    let mut pob2_builds_dir: Option<PathBuf> = None;
 
     // 1. Check explicit environment overrides first (great for custom installs & tests)
     if let Ok(env_log) = std::env::var("EXILETOME_CLIENT_LOG") {
@@ -69,11 +70,6 @@ pub fn discover_poe2_paths() -> DiscoveredPaths {
                     build_planner_dir = Some(native_bp);
                 }
             }
-
-            let pob2_docs = docs.join("Path of Building (PoE2)/Builds");
-            if pob2_docs.exists() {
-                pob2_builds_dir = Some(pob2_docs);
-            }
         }
     }
 
@@ -93,27 +89,14 @@ pub fn discover_poe2_paths() -> DiscoveredPaths {
                 client_log_path = Some(mac_log);
             }
         }
-        if pob2_builds_dir.is_none() {
-            // Common Linux PoB2 Wine/Flatpak/native locations
-            let candidates = [
-                home.join(".local/share/Path of Building (PoE2)/Builds"),
-                home.join(".var/app/community.pathofbuilding.PathOfBuilding/data/Path of Building (PoE2)/Builds"),
-                home.join("Documents/Path of Building (PoE2)/Builds"),
-            ];
-            for c in candidates {
-                if c.exists() {
-                    pob2_builds_dir = Some(c);
-                    break;
-                }
-            }
-        }
     }
 
     DiscoveredPaths {
         client_log_path: client_log_path.map(|p| p.to_string_lossy().to_string()),
         build_planner_dir: build_planner_dir.map(|p| p.to_string_lossy().to_string()),
-        pob2_builds_dir: pob2_builds_dir.map(|p| p.to_string_lossy().to_string()),
         snapshot_file_path,
+        ledger_file_path,
+        ai_config_path,
         os: std::env::consts::OS.to_string(),
     }
 }
@@ -130,6 +113,14 @@ pub fn default_exiletome_dir() -> PathBuf {
 
 pub fn default_snapshot_path() -> PathBuf {
     default_exiletome_dir().join("live-character.json")
+}
+
+pub fn default_ledger_path() -> PathBuf {
+    default_exiletome_dir().join("ledger.json")
+}
+
+pub fn default_ai_config_path() -> PathBuf {
+    default_exiletome_dir().join("ai-config.json")
 }
 
 /// Parses Steam `libraryfolders.vdf` across Linux, Flatpak, Windows, and macOS

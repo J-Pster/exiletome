@@ -1,16 +1,27 @@
 import { useMemo, useState } from 'react';
-import { Download, GitBranch, Search } from 'lucide-react';
+import { Check, Compass, Download, GitBranch, Search } from 'lucide-react';
 import { UI_COPY } from '../i18n';
-import { Language, LiveCharacterSnapshot } from '../types';
+import { CharacterLedger, Language, LiveCharacterSnapshot } from '../types';
 
 interface PassivesViewProps {
   lang: Language;
   snapshot: LiveCharacterSnapshot;
+  ledger: CharacterLedger | null;
   busy: boolean;
   onExportBuild: () => void;
+  onToggleRoadmapPassive: (id: string) => void;
+  onOpenStrategist: () => void;
 }
 
-export function PassivesView({ lang, snapshot, busy, onExportBuild }: PassivesViewProps) {
+export function PassivesView({
+  lang,
+  snapshot,
+  ledger,
+  busy,
+  onExportBuild,
+  onToggleRoadmapPassive,
+  onOpenStrategist,
+}: PassivesViewProps) {
   const t = UI_COPY[lang];
   const [query, setQuery] = useState('');
 
@@ -36,6 +47,8 @@ export function PassivesView({ lang, snapshot, busy, onExportBuild }: PassivesVi
       total: all.length,
     };
   }, [snapshot.allocated_passives, snapshot.oauth_passive_hashes, query]);
+
+  const roadmap = ledger?.passive_roadmap ?? [];
 
   return (
     <>
@@ -70,6 +83,60 @@ export function PassivesView({ lang, snapshot, busy, onExportBuild }: PassivesVi
           </button>
         </div>
       </div>
+
+      {/* AI Recommended Next Passives from Persistent Ledger */}
+      <section className="panel" aria-label={t.passives.nextRecommended}>
+        <div className="panel-head">
+          <div className="panel-title">
+            <Compass size={15} strokeWidth={1.75} aria-hidden="true" />
+            <span>{t.passives.nextRecommended}</span>
+            {roadmap.length > 0 && (
+              <span className="count-muted">
+                {roadmap.filter((r) => r.completed).length}/{roadmap.length}
+              </span>
+            )}
+          </div>
+          {roadmap.length === 0 && (
+            <button type="button" className="btn btn-sm" onClick={onOpenStrategist}>
+              <span>{t.passives.openStrategist}</span>
+            </button>
+          )}
+        </div>
+
+        {roadmap.length === 0 ? (
+          <div className="inspector-empty" style={{ padding: '10px 6px' }}>
+            {t.passives.noRoadmap}
+          </div>
+        ) : (
+          <div className="roadmap-grid">
+            {roadmap.map((rec, idx) => (
+              <button
+                key={rec.id}
+                type="button"
+                className={`roadmap-tile ${rec.completed ? 'done' : ''} ${rec.kind === 'ascendancy' ? 'asc' : ''}`}
+                aria-pressed={rec.completed}
+                onClick={() => onToggleRoadmapPassive(rec.id)}
+              >
+                <div className="roadmap-tile-top">
+                  <span className="roadmap-badge">
+                    {rec.completed ? <Check size={12} strokeWidth={2.5} aria-hidden="true" /> : idx + 1}
+                  </span>
+                  <span className="roadmap-name">
+                    {lang === 'pt-BR' ? rec.name_pt || rec.name_en : rec.name_en || rec.name_pt}
+                  </span>
+                  {rec.kind === 'ascendancy' && <span className="chip accent">ASC</span>}
+                </div>
+                {rec.name_pt && rec.name_en && rec.name_pt !== rec.name_en && (
+                  <div className="roadmap-sub">
+                    {lang === 'pt-BR' ? rec.name_en : rec.name_pt}
+                  </div>
+                )}
+                <div className="roadmap-reason">{rec.reason}</div>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
 
       {ascendancy.length > 0 && (
         <section className="panel" aria-label={t.passives.ascendancy}>
