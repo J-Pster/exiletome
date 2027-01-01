@@ -10,6 +10,7 @@ pub mod ledger;
 pub mod models;
 pub mod oauth;
 pub mod skilltree;
+pub mod stash;
 pub mod store;
 
 #[cfg(test)]
@@ -2622,6 +2623,10 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                 evaluated_by: "Test".to_string(),
                 evaluated_at: Utc::now(),
                 from_cache: false,
+                stash_tag: None,
+                required_level: None,
+                audit_action: None,
+                audit_note: None,
             };
             cache.put(format!("fp-{i}"), &eval);
         }
@@ -2882,6 +2887,10 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             evaluated_by: "Test".to_string(),
             evaluated_at: now - Duration::seconds(age_secs),
             from_cache: false,
+            stash_tag: None,
+            required_level: None,
+            audit_action: None,
+            audit_note: None,
         };
         push_triage_drop(&mut ledger, make_drop("hold-me", 10));
         push_triage_drop(
@@ -3713,6 +3722,1730 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                 &ledger.planned_passive_ids
             ),
             "post-switch roadmap must be consistent with cleared planned_passive_ids"
+        );
+    }
+
+    #[tokio::test]
+    async fn hybrid_smart_stash_classification_alerts_vision_merge_and_http_api() {
+        use crate::models::{CaptureMode, CapturedGem, DataSource};
+        use crate::stash::{
+            count_empty_sockets, merge_vision_stash_scan, parse_required_level, parse_stack_size,
+            reconcile_stash_with_snapshot, StashAlertKind, StashDrawer, StashStackItem,
+        };
+        use chrono::Utc;
+
+        // 1. Parse required level (EN + PT-BR) without confusing Item Level
+        assert_eq!(
+            parse_required_level(&["Level 34, 42 Int".to_string()], None),
+            Some(34)
+        );
+        assert_eq!(
+            parse_required_level(
+                &[],
+                Some("Item Level: 40\n--------\nRequer: Nível 34, 52 Int\n--------")
+            ),
+            Some(34)
+        );
+        assert_eq!(
+            parse_stack_size(Some("Tamanho da Pilha: 14/20\n--------")),
+            (14, true)
+        );
+        assert_eq!(
+            parse_stack_size(Some("Stack Size: 1,250/5,000")),
+            (1250, true)
+        );
+
+        let dir = tempdir().unwrap();
+        let snap_path = dir.path().join("live-character.json");
+        let paths = DiscoveredPaths {
+            snapshot_file_path: snap_path.to_string_lossy().to_string(),
+            os: "linux".to_string(),
+            ..Default::default()
+        };
+
+        // Equip a Helmet with 2 sockets (1 filled, 1 empty) and low Lightning Resistance
+        let mut init_snap = LiveCharacterSnapshot::default();
+        init_snap.character.character_name = Some("JoaoPster".to_string());
+        init_snap.character.level = Some(33);
+        let helmet_raw = "Item Class: Helmets\nRarity: Rare\nCoroa de Cultista\nCultist Crown\n--------\nSockets: S S\n--------\nItem Level: 24\n--------\n+18% to Fire Resistance (rune)\n--------\n+42 to maximum Life\n+19% to Lightning Resistance\n";
+        let helmet = parse_poe2_clipboard_item(helmet_raw, None).unwrap();
+        assert_eq!(count_empty_sockets(&helmet), 1);
+        init_snap
+            .equipped_items
+            .insert("Helmet".to_string(), helmet);
+        init_snap.captured_gems.push(CapturedGem {
+            id: "gem-entangle".to_string(),
+            name: "Entangle".to_string(),
+            kind: "active".to_string(),
+            item_class: "Skill Gems".to_string(),
+            level: Some(8),
+            quality: None,
+            tags: vec!["Spell".to_string(), "Plant".to_string()],
+            cost: None,
+            cast_time: None,
+            requirements: Vec::new(),
+            mods: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: Utc::now(),
+        });
+
+        let state = CoreState::new(
+            init_snap,
+            paths,
+            "http://127.0.0.1:48721".to_string(),
+            "loopback".to_string(),
+        );
+        let app = build_router(state.clone());
+
+        // 2. Capture PT-BR Storm Rune, Exalted Orb (Stack 3/20), Uncut Skill Gem Lv 9, and Lv 34 Amulet via Stash Mode HTTP API
+        let post_stash = |raw_text: &str, tag: Option<&str>| {
+            let body = serde_json::json!({
+                "raw_text": raw_text,
+                "mode": "stash",
+                "stash_tag": tag,
+            });
+            Request::builder()
+                .method("POST")
+                .uri("/api/capture/clipboard")
+                .header("host", "127.0.0.1:48721")
+                .header("origin", "http://127.0.0.1:1420")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let storm_rune = "Classe do Item: Encaixáveis\nRaridade: Moeda\nRuna da Tempestade\n--------\nTamanho da Pilha: 3/10\n--------\nArmadura: +12% à resistência a dano elétrico";
+        let resp = tower::ServiceExt::oneshot(app.clone(), post_stash(storm_rune, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let exalted_pt = "Classe do Item: Moeda Empilhável\nRaridade: Moeda\nOrbe Exaltado\n--------\nTamanho da Pilha: 3/20\n--------\nMelhora um item raro com um novo modificador";
+        let resp = tower::ServiceExt::oneshot(app.clone(), post_stash(exalted_pt, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        // Re-copying the same stack of 3/20 must stay 3 (Set mode), not double to 6!
+        let resp = tower::ServiceExt::oneshot(app.clone(), post_stash(exalted_pt, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let uncut_lv9 = "Item Class: Uncut Skill Gems\nRarity: Currency\nUncut Skill Gem (Level 9)\n--------\nLevel: 9\n--------\nUse to engrave a Skill Gem";
+        let resp = tower::ServiceExt::oneshot(app.clone(), post_stash(uncut_lv9, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let amulet_lv34 = "Item Class: Amulets\nRarity: Rare\nTalismã da Aurora\nJade Amulet\n--------\nRequirements:\nLevel: 34\n--------\nItem Level: 36\n--------\n+2 to Level of all Spell Skills\n+54 to maximum Life";
+        let resp = tower::ServiceExt::oneshot(app.clone(), post_stash(amulet_lv34, Some("Aba 3")))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Inspect resulting ledger: must have canonicalized stacks + EmptySocketRune + UncutGemReady alerts,
+        // and Lv 34 Amulet must NOT be unlocked yet at Level 33!
+        let ledger = state.active_ledger().await;
+        assert_eq!(ledger.held_items.len(), 1);
+        let held_id = ledger.held_items[0].id.clone();
+        assert_eq!(ledger.held_items[0].required_level, Some(34));
+        assert_eq!(ledger.held_items[0].stash_tag.as_deref(), Some("Aba 3"));
+
+        let exalted = ledger
+            .smart_stash
+            .items
+            .iter()
+            .find(|i| i.canonical_en == "Exalted Orb")
+            .expect("Exalted Orb canonicalized");
+        assert_eq!(exalted.drawer, StashDrawer::Currency);
+        assert_eq!(exalted.quantity, 3);
+
+        let storm = ledger
+            .smart_stash
+            .items
+            .iter()
+            .find(|i| i.canonical_en == "Storm Rune")
+            .expect("Storm Rune canonicalized");
+        assert_eq!(storm.drawer, StashDrawer::Socketables);
+        assert_eq!(storm.quantity, 3);
+        let storm_id = storm.id.clone();
+
+        assert!(
+            ledger
+                .smart_stash
+                .alerts
+                .iter()
+                .any(|a| a.kind == StashAlertKind::EmptySocketRune
+                    && a.target_slot.as_deref() == Some("Helmet")),
+            "empty socket in Helmet + Storm Rune in stash must raise EmptySocketRune alert"
+        );
+        assert!(
+            ledger
+                .smart_stash
+                .alerts
+                .iter()
+                .any(|a| a.kind == StashAlertKind::UncutGemReady),
+            "Uncut Skill Gem Lv 9 vs active Lv 8 must raise UncutGemReady alert"
+        );
+        assert!(
+            !ledger
+                .smart_stash
+                .alerts
+                .iter()
+                .any(|a| a.kind == StashAlertKind::LevelUnlocked),
+            "Lv 34 Amulet must not alert as unlocked at Lv 33"
+        );
+
+        // 3. Simulate leveling up to 34 => Amulet unlocks deterministically!
+        {
+            let mut snap = state.snapshot.write().await;
+            snap.character.level = Some(34);
+        }
+        let snap34 = state.snapshot.read().await.clone();
+        let mut ledger34 = state.active_ledger().await;
+        let unlocked = reconcile_stash_with_snapshot(&mut ledger34, &snap34, "pt-BR", None);
+        assert!(
+            unlocked.iter().any(|s| s.contains("Talismã da Aurora")),
+            "leveling to 34 must return unlocked stash item title"
+        );
+        assert!(
+            ledger34
+                .smart_stash
+                .alerts
+                .iter()
+                .any(|a| a.kind == StashAlertKind::LevelUnlocked),
+            "Lv 34 Amulet must emit LevelUnlocked alert"
+        );
+
+        // 4. Decrement Storm Rune via HTTP quantity endpoint + update held item tag
+        let dec_req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/stash/item/{storm_id}/quantity"))
+            .header("host", "127.0.0.1:48721")
+            .header("origin", "http://127.0.0.1:1420")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"delta":-1}"#))
+            .unwrap();
+        let dec_resp = tower::ServiceExt::oneshot(app.clone(), dec_req)
+            .await
+            .unwrap();
+        assert_eq!(dec_resp.status(), StatusCode::OK);
+
+        let tag_req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/ledger/held/{held_id}/tag"))
+            .header("host", "127.0.0.1:48721")
+            .header("origin", "http://127.0.0.1:1420")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"stash_tag":"Boss"}"#))
+            .unwrap();
+        let tag_resp = tower::ServiceExt::oneshot(app.clone(), tag_req)
+            .await
+            .unwrap();
+        assert_eq!(tag_resp.status(), StatusCode::OK);
+
+        let after = state.active_ledger().await;
+        assert_eq!(
+            after
+                .smart_stash
+                .items
+                .iter()
+                .find(|i| i.id == storm_id)
+                .map(|i| i.quantity),
+            Some(2)
+        );
+        assert_eq!(after.held_items[0].stash_tag.as_deref(), Some("Boss"));
+
+        // 5. Vision Scan merge prunes vanished ScreenVision items in target drawer while preserving Ctrl+C items
+        let mut stash_copy = after.smart_stash.clone();
+        stash_copy.items.push(StashStackItem {
+            id: "curr:regal-orb".to_string(),
+            drawer: StashDrawer::Currency,
+            name: "Regal Orb".to_string(),
+            canonical_en: "Regal Orb".to_string(),
+            kind: "currency".to_string(),
+            quantity: 4,
+            level: None,
+            effect: "Magic -> Rare".to_string(),
+            mods: Vec::new(),
+            stash_tag: None,
+            source: DataSource::ScreenVision,
+            updated_at: Utc::now(),
+        });
+        merge_vision_stash_scan(
+            &mut stash_copy,
+            vec![StashStackItem {
+                id: "curr:chaos-orb".to_string(),
+                drawer: StashDrawer::Currency,
+                name: "Chaos Orb".to_string(),
+                canonical_en: "Chaos Orb".to_string(),
+                kind: "currency".to_string(),
+                quantity: 2,
+                level: None,
+                effect: "Reroll Rare mod".to_string(),
+                mods: Vec::new(),
+                stash_tag: None,
+                source: DataSource::ScreenVision,
+                updated_at: Utc::now(),
+            }],
+            Some(StashDrawer::Currency),
+        );
+        assert!(
+            stash_copy
+                .items
+                .iter()
+                .any(|i| i.id == "curr:chaos-orb" && i.quantity == 2),
+            "new scanned orb must be inserted"
+        );
+        assert!(
+            !stash_copy.items.iter().any(|i| i.id == "curr:regal-orb"),
+            "vanished ScreenVision orb in replaced drawer must be pruned"
+        );
+        assert!(
+            stash_copy
+                .items
+                .iter()
+                .any(|i| i.canonical_en == "Exalted Orb"),
+            "manual Clipboard currency entry must be preserved across vision scans"
+        );
+
+        // Verify CaptureMode::Stash round-trips cleanly via /api/capture/mode
+        let mode_req = Request::builder()
+            .method("POST")
+            .uri("/api/capture/mode")
+            .header("host", "127.0.0.1:48721")
+            .header("origin", "http://127.0.0.1:1420")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"mode":"stash"}"#))
+            .unwrap();
+        let mode_resp = tower::ServiceExt::oneshot(app, mode_req).await.unwrap();
+        assert_eq!(mode_resp.status(), StatusCode::OK);
+        assert_eq!(*state.capture_mode.read().await, CaptureMode::Stash);
+    }
+
+    #[tokio::test]
+    async fn smart_stash_coalescing_canonicalization_socket_matching_and_level_jump() {
+        use crate::ai::{anthropic_max_tokens, AiCallTier};
+        use crate::ledger::{CharacterLedger, DropVerdict, EvaluatedDrop};
+        use crate::models::{CapturedGem, CapturedStashItem, DataSource, GearSlot, ItemRarity};
+        use crate::stash::{
+            canonicalize_stash_stack_fields, lookup_canonical_rune, merge_vision_stash_scan,
+            reconcile_stash_with_snapshot, SmartStash, StashAlertKind, StashDrawer, StashStackItem,
+        };
+        use chrono::Utc;
+
+        // 1. Vision merge coalesces duplicate IDs (summing quantities, preserving metadata, deduplicated count)
+        let mut stash = SmartStash::default();
+        let merged_count = merge_vision_stash_scan(
+            &mut stash,
+            vec![
+                StashStackItem {
+                    id: "curr:exalted-orb".to_string(),
+                    drawer: StashDrawer::Currency,
+                    name: "Exalted Orb".to_string(),
+                    canonical_en: "Exalted Orb".to_string(),
+                    kind: "currency".to_string(),
+                    quantity: 20,
+                    level: None,
+                    effect: String::new(),
+                    mods: Vec::new(),
+                    stash_tag: None,
+                    source: DataSource::ScreenVision,
+                    updated_at: Utc::now(),
+                },
+                StashStackItem {
+                    id: "curr:exalted-orb".to_string(),
+                    drawer: StashDrawer::Currency,
+                    name: "Exalted Orb".to_string(),
+                    canonical_en: "Exalted Orb".to_string(),
+                    kind: "currency".to_string(),
+                    quantity: 7,
+                    level: None,
+                    effect: "Adds 1 modifier to a Rare item".to_string(),
+                    mods: Vec::new(),
+                    stash_tag: None,
+                    source: DataSource::ScreenVision,
+                    updated_at: Utc::now(),
+                },
+                StashStackItem {
+                    id: "gem:uncut-skill-gem:lv9".to_string(),
+                    drawer: StashDrawer::Gems,
+                    name: "Uncut Skill Gem".to_string(),
+                    canonical_en: "Uncut Skill Gem".to_string(),
+                    kind: "uncut_skill".to_string(),
+                    quantity: 1,
+                    level: Some(9),
+                    effect: String::new(),
+                    mods: Vec::new(),
+                    stash_tag: None,
+                    source: DataSource::ScreenVision,
+                    updated_at: Utc::now(),
+                },
+                StashStackItem {
+                    id: "gem:uncut-skill-gem:lv9".to_string(),
+                    drawer: StashDrawer::Gems,
+                    name: "Uncut Skill Gem".to_string(),
+                    canonical_en: "Uncut Skill Gem".to_string(),
+                    kind: "uncut_skill".to_string(),
+                    quantity: 1,
+                    level: Some(9),
+                    effect: "Engrave or upgrade a matching gem".to_string(),
+                    mods: Vec::new(),
+                    stash_tag: None,
+                    source: DataSource::ScreenVision,
+                    updated_at: Utc::now(),
+                },
+            ],
+            None,
+        );
+        assert_eq!(merged_count, 2, "must return deduplicated item count");
+        let exalted = stash
+            .items
+            .iter()
+            .find(|i| i.id == "curr:exalted-orb")
+            .unwrap();
+        assert_eq!(exalted.quantity, 27);
+        assert_eq!(exalted.effect, "Adds 1 modifier to a Rare item");
+        let uncut = stash
+            .items
+            .iter()
+            .find(|i| i.id == "gem:uncut-skill-gem:lv9")
+            .unwrap();
+        assert_eq!(uncut.quantity, 2);
+        assert_eq!(uncut.effect, "Engrave or upgrade a matching gem");
+
+        // 2. Shared canonicalization helper matches Ctrl+C IDs for uncut gems (EN + PT-BR) and protects cut gems like Essence Drain
+        let vision_uncut = canonicalize_stash_stack_fields(
+            StashDrawer::Currency,
+            "Uncut Skill Gem (Level 9)",
+            Some("Uncut Skill Gem (Level 9)"),
+            Some("currency"),
+            Some(9),
+            None,
+            "en",
+        );
+        assert_eq!(vision_uncut.drawer, StashDrawer::Gems);
+        assert_eq!(vision_uncut.canonical_en, "Uncut Skill Gem");
+        assert_eq!(vision_uncut.kind, "uncut_skill");
+        assert_eq!(vision_uncut.id, "gem:uncut-skill-gem:lv9");
+
+        let pt_support = canonicalize_stash_stack_fields(
+            StashDrawer::Currency,
+            "Gema de Suporte Bruta (Nível 2)",
+            None,
+            None,
+            None,
+            None,
+            "pt-BR",
+        );
+        assert_eq!(pt_support.drawer, StashDrawer::Gems);
+        assert_eq!(pt_support.canonical_en, "Uncut Support Gem");
+        assert_eq!(pt_support.kind, "uncut_support");
+        assert_eq!(pt_support.level, Some(2));
+        assert_eq!(pt_support.id, "gem:uncut-support-gem:lv2");
+
+        let essence_drain = canonicalize_stash_stack_fields(
+            StashDrawer::Gems,
+            "Essence Drain",
+            None,
+            None,
+            Some(12),
+            None,
+            "en",
+        );
+        assert_eq!(essence_drain.drawer, StashDrawer::Gems);
+        assert_eq!(essence_drain.kind, "cut_gem");
+        assert_eq!(essence_drain.id, "gem:essence-drain:lv12");
+
+        // 3. Manual POST /api/stash/item canonicalizes PT-BR runes/orbs, classifies gem kinds, rejects qty 0, and clamps gem level 1..=20
+        let dir = tempdir().unwrap();
+        let snap_path = dir.path().join("live-character.json");
+        let paths = DiscoveredPaths {
+            snapshot_file_path: snap_path.to_string_lossy().to_string(),
+            os: "linux".to_string(),
+            ..Default::default()
+        };
+        let mut init_snap = LiveCharacterSnapshot::default();
+        init_snap.character.character_name = Some("Tester".to_string());
+        init_snap.character.level = Some(30);
+        init_snap.captured_gems.push(CapturedGem {
+            id: "gem-main".to_string(),
+            name: "Spark".to_string(),
+            kind: "active".to_string(),
+            item_class: "Skill Gems".to_string(),
+            level: Some(5),
+            quality: None,
+            tags: Vec::new(),
+            cost: None,
+            cast_time: None,
+            requirements: Vec::new(),
+            mods: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: Utc::now(),
+        });
+
+        let state = CoreState::new(
+            init_snap,
+            paths,
+            "http://127.0.0.1:48721".to_string(),
+            "loopback".to_string(),
+        );
+        let app = build_router(state.clone());
+
+        let post_manual = |body: serde_json::Value| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/stash/item")
+                .header("host", "127.0.0.1:48721")
+                .header("origin", "http://127.0.0.1:1420")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        // quantity == 0 must return 400
+        let zero_resp = tower::ServiceExt::oneshot(
+            app.clone(),
+            post_manual(serde_json::json!({
+                "drawer": "currency",
+                "name": "Exalted Orb",
+                "quantity": 0
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(zero_resp.status(), StatusCode::BAD_REQUEST);
+
+        // PT-BR Rune + Orb + Uncut Support + Uncut Spirit + Cut Gem (with out-of-range level)
+        for payload in [
+            serde_json::json!({ "drawer": "socketables", "name": "Runa da Tempestade", "quantity": 4 }),
+            serde_json::json!({ "drawer": "currency", "name": "Orbe Exaltado", "quantity": 5 }),
+            serde_json::json!({ "drawer": "gems", "name": "Uncut Support Gem", "quantity": 2, "level": 99 }),
+            serde_json::json!({ "drawer": "gems", "name": "Uncut Spirit Gem", "quantity": 1, "level": 0 }),
+            serde_json::json!({ "drawer": "gems", "name": "Arc", "quantity": 1, "level": 10 }),
+        ] {
+            let resp = tower::ServiceExt::oneshot(app.clone(), post_manual(payload))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+
+        let led = state.active_ledger().await;
+        let storm = led
+            .smart_stash
+            .items
+            .iter()
+            .find(|i| i.id == "sock:storm-rune")
+            .expect("PT-BR Storm Rune canonicalized");
+        assert!(!storm.effect.is_empty());
+
+        let ex = led
+            .smart_stash
+            .items
+            .iter()
+            .find(|i| i.id == "curr:exalted-orb")
+            .expect("PT-BR Exalted Orb canonicalized");
+        assert!(!ex.effect.is_empty());
+
+        let sup = led
+            .smart_stash
+            .items
+            .iter()
+            .find(|i| i.id == "gem:uncut-support-gem:lv20")
+            .expect("Uncut Support Gem canonicalized and level clamped to 20");
+        assert_eq!(sup.kind, "uncut_support");
+
+        let spi = led
+            .smart_stash
+            .items
+            .iter()
+            .find(|i| i.id == "gem:uncut-spirit-gem:lv1")
+            .expect("Uncut Spirit Gem canonicalized and level clamped to 1");
+        assert_eq!(spi.kind, "uncut_spirit");
+
+        let arc = led
+            .smart_stash
+            .items
+            .iter()
+            .find(|i| i.id == "gem:arc:lv10")
+            .expect("Cut gem Arc stored with cut_gem kind");
+        assert_eq!(arc.kind, "cut_gem");
+
+        assert!(
+            !led.smart_stash
+                .alerts
+                .iter()
+                .any(|a| a.kind == StashAlertKind::UncutGemReady),
+            "Uncut Support/Spirit and spare cut gems must NOT trigger false UncutGemReady alerts"
+        );
+
+        // 4. Soul Core of Puhuarte must have res_bonus 0 and never shadow Desert Rune; single empty socket must not be double-booked
+        assert_eq!(
+            lookup_canonical_rune("Soul Core of Puhuarte")
+                .unwrap()
+                .res_bonus,
+            0
+        );
+        let mut snap = LiveCharacterSnapshot::default();
+        snap.character.level = Some(34);
+        let one_socket_helm = parse_poe2_clipboard_item(
+            "Item Class: Helmets\nRarity: Rare\nIron Crown\nCultist Crown\n--------\nSockets: S\n--------\nItem Level: 30\n--------\n+20% to Fire Resistance\n+20% to Lightning Resistance\n",
+            None,
+        )
+        .unwrap();
+        snap.equipped_items
+            .insert("Helmet".to_string(), one_socket_helm);
+
+        let mut sock_ledger = CharacterLedger::new("test");
+        sock_ledger.smart_stash.items = vec![
+            StashStackItem {
+                id: "sock:soul-core-of-puhuarte".to_string(),
+                drawer: StashDrawer::Socketables,
+                name: "Soul Core of Puhuarte".to_string(),
+                canonical_en: "Soul Core of Puhuarte".to_string(),
+                kind: "soul_core".to_string(),
+                quantity: 10,
+                level: None,
+                effect: "+1% Max Fire Res".to_string(),
+                mods: Vec::new(),
+                stash_tag: None,
+                source: DataSource::Clipboard,
+                updated_at: Utc::now(),
+            },
+            StashStackItem {
+                id: "sock:desert-rune".to_string(),
+                drawer: StashDrawer::Socketables,
+                name: "Desert Rune".to_string(),
+                canonical_en: "Desert Rune".to_string(),
+                kind: "rune".to_string(),
+                quantity: 1,
+                level: None,
+                effect: "+12% Fire Res".to_string(),
+                mods: Vec::new(),
+                stash_tag: None,
+                source: DataSource::Clipboard,
+                updated_at: Utc::now(),
+            },
+            StashStackItem {
+                id: "sock:storm-rune".to_string(),
+                drawer: StashDrawer::Socketables,
+                name: "Storm Rune".to_string(),
+                canonical_en: "Storm Rune".to_string(),
+                kind: "rune".to_string(),
+                quantity: 1,
+                level: None,
+                effect: "+12% Lightning Res".to_string(),
+                mods: Vec::new(),
+                stash_tag: None,
+                source: DataSource::Clipboard,
+                updated_at: Utc::now(),
+            },
+        ];
+        reconcile_stash_with_snapshot(&mut sock_ledger, &snap, "en", None);
+        let socket_alerts: Vec<_> = sock_ledger
+            .smart_stash
+            .alerts
+            .iter()
+            .filter(|a| a.kind == StashAlertKind::EmptySocketRune)
+            .collect();
+        assert_eq!(
+            socket_alerts.len(),
+            1,
+            "single 1-socket armour piece must not be double-booked by 2 rune alerts"
+        );
+        assert_ne!(
+            socket_alerts[0].item_id.as_deref(),
+            Some("sock:soul-core-of-puhuarte"),
+            "Soul Core of Puhuarte must never be recommended as flat Fire Res"
+        );
+
+        // If only Puhuarte is owned (no Desert Rune) and only Fire Res is uncapped, no EmptySocketRune alert should be emitted
+        sock_ledger
+            .smart_stash
+            .items
+            .retain(|i| i.id == "sock:soul-core-of-puhuarte");
+        reconcile_stash_with_snapshot(&mut sock_ledger, &snap, "en", None);
+        assert!(
+            !sock_ledger
+                .smart_stash
+                .alerts
+                .iter()
+                .any(|a| a.kind == StashAlertKind::EmptySocketRune),
+            "Puhuarte alone must not emit flat Fire Res socket alert"
+        );
+
+        // 5. Multi-level jump (32 -> 34) unlocks Lv 33 held items, and non-equippable held items use action_kind = "open_gear"
+        let mut jump_ledger = CharacterLedger::new("jump");
+        jump_ledger.held_items = vec![
+            EvaluatedDrop {
+                id: "held-ring-33".to_string(),
+                item: CapturedStashItem {
+                    id: "held-ring-33".to_string(),
+                    category: "equipment".to_string(),
+                    slot: GearSlot::Ring1,
+                    item_class: "Rings".to_string(),
+                    rarity: ItemRarity::Rare,
+                    name: "Storm Band".to_string(),
+                    base_type: "Topaz Ring".to_string(),
+                    item_level: Some(35),
+                    quality: None,
+                    sockets: None,
+                    requirements: vec!["Level 33".to_string()],
+                    implicits: Vec::new(),
+                    explicits: Vec::new(),
+                    runes_and_enchants: Vec::new(),
+                    raw_text: None,
+                    source: DataSource::Clipboard,
+                    captured_at: Utc::now(),
+                },
+                verdict: DropVerdict::Upgrade,
+                score: 85,
+                headline: "Great ring".to_string(),
+                comparison: Vec::new(),
+                reasoning: String::new(),
+                equipped_item_name: None,
+                evaluated_by: "test".to_string(),
+                evaluated_at: Utc::now(),
+                from_cache: false,
+                stash_tag: None,
+                required_level: Some(33),
+                audit_action: None,
+                audit_note: None,
+            },
+            EvaluatedDrop {
+                id: "held-waystone-33".to_string(),
+                item: CapturedStashItem {
+                    id: "held-waystone-33".to_string(),
+                    category: "waystone".to_string(),
+                    slot: GearSlot::Unknown,
+                    item_class: "Waystones".to_string(),
+                    rarity: ItemRarity::Rare,
+                    name: "Waystone (Tier 5)".to_string(),
+                    base_type: "Waystone".to_string(),
+                    item_level: Some(70),
+                    quality: None,
+                    sockets: None,
+                    requirements: Vec::new(),
+                    implicits: Vec::new(),
+                    explicits: Vec::new(),
+                    runes_and_enchants: Vec::new(),
+                    raw_text: None,
+                    source: DataSource::Clipboard,
+                    captured_at: Utc::now(),
+                },
+                verdict: DropVerdict::Upgrade,
+                score: 70,
+                headline: "Juiced map".to_string(),
+                comparison: Vec::new(),
+                reasoning: String::new(),
+                equipped_item_name: None,
+                evaluated_by: "test".to_string(),
+                evaluated_at: Utc::now(),
+                from_cache: false,
+                stash_tag: None,
+                required_level: Some(33),
+                audit_action: None,
+                audit_note: None,
+            },
+        ];
+        let unlocked = reconcile_stash_with_snapshot(&mut jump_ledger, &snap, "en", Some(32));
+        assert!(
+            unlocked.iter().any(|t| t.contains("Storm Band")),
+            "multi-level jump 32->34 must unlock Lv 33 held gear"
+        );
+        let ring_alert = jump_ledger
+            .smart_stash
+            .alerts
+            .iter()
+            .find(|a| a.item_id.as_deref() == Some("held-ring-33"))
+            .expect("Lv 33 ring LevelUnlocked alert");
+        assert_eq!(ring_alert.kind, StashAlertKind::LevelUnlocked);
+        assert_eq!(ring_alert.action_kind, "equip_held");
+
+        let waystone_alert = jump_ledger
+            .smart_stash
+            .alerts
+            .iter()
+            .find(|a| a.item_id.as_deref() == Some("held-waystone-33"))
+            .expect("Lv 33 waystone alert");
+        assert_eq!(
+            waystone_alert.action_kind, "open_gear",
+            "non-equippable held item must use open_gear instead of equip_held"
+        );
+
+        // 6. Anthropic max_tokens gives generous budget for VisionBatch and vision calls
+        assert!(anthropic_max_tokens(AiCallTier::VisionBatch, true) >= 2048);
+        assert!(anthropic_max_tokens(AiCallTier::FastTriage, true) >= 2048);
+        assert_eq!(anthropic_max_tokens(AiCallTier::FastTriage, false), 900);
+    }
+
+    #[tokio::test]
+    async fn smart_stash_round2_vision_subtab_tiers_brutality_jump_and_offhand() {
+        use crate::clipboard::parse_poe2_clipboard_any;
+        use crate::ledger::{CharacterLedger, DropVerdict, EvaluatedDrop};
+        use crate::models::{CapturedStashItem, DataSource, GearSlot, ItemRarity};
+        use crate::stash::{
+            canonicalize_stash_stack_fields, classify_clipboard_entry_to_stash,
+            lookup_canonical_currency, lookup_canonical_rune, merge_vision_stash_scan,
+            reconcile_stash_with_snapshot, SmartStash, StashAlertKind, StashCaptureOutcome,
+            StashDrawer, StashStackItem,
+        };
+        use chrono::Utc;
+
+        // 1. Vision merge scopes ScreenVision pruning to scanned sub-tab families
+        let now = Utc::now();
+        let make_vision_item =
+            |id: &str, drawer: StashDrawer, name: &str, kind: &str, qty: u32| StashStackItem {
+                id: id.to_string(),
+                drawer,
+                name: name.to_string(),
+                canonical_en: name.to_string(),
+                kind: kind.to_string(),
+                quantity: qty,
+                level: None,
+                effect: String::new(),
+                mods: Vec::new(),
+                stash_tag: None,
+                source: DataSource::ScreenVision,
+                updated_at: now,
+            };
+
+        let mut stash = SmartStash {
+            items: vec![
+                make_vision_item(
+                    "curr:exalted-orb",
+                    StashDrawer::Currency,
+                    "Exalted Orb",
+                    "currency",
+                    10,
+                ),
+                make_vision_item(
+                    "curr:regal-orb",
+                    StashDrawer::Currency,
+                    "Regal Orb",
+                    "currency",
+                    4,
+                ),
+                make_vision_item(
+                    "curr:essence-of-electricity",
+                    StashDrawer::Currency,
+                    "Essence of Electricity",
+                    "essence",
+                    3,
+                ),
+                make_vision_item(
+                    "curr:essence-of-flames",
+                    StashDrawer::Currency,
+                    "Essence of Flames",
+                    "essence",
+                    2,
+                ),
+                make_vision_item(
+                    "curr:omen-of-whittling",
+                    StashDrawer::Currency,
+                    "Omen of Whittling",
+                    "omen",
+                    1,
+                ),
+                make_vision_item(
+                    "sock:storm-rune",
+                    StashDrawer::Socketables,
+                    "Storm Rune",
+                    "rune",
+                    5,
+                ),
+                make_vision_item(
+                    "sock:desert-rune",
+                    StashDrawer::Socketables,
+                    "Desert Rune",
+                    "rune",
+                    2,
+                ),
+                make_vision_item(
+                    "sock:flesh-catalyst",
+                    StashDrawer::Socketables,
+                    "Flesh Catalyst",
+                    "catalyst",
+                    6,
+                ),
+            ],
+            ..Default::default()
+        };
+
+        // Scanning Essence tab (replace_drawer=Currency) prunes vanished Essences only; Currency Orbs & Omens survive
+        merge_vision_stash_scan(
+            &mut stash,
+            vec![make_vision_item(
+                "curr:essence-of-electricity",
+                StashDrawer::Currency,
+                "Essence of Electricity",
+                "essence",
+                5,
+            )],
+            Some(StashDrawer::Currency),
+        );
+        assert!(stash
+            .items
+            .iter()
+            .any(|i| i.id == "curr:exalted-orb" && i.quantity == 10));
+        assert!(stash
+            .items
+            .iter()
+            .any(|i| i.id == "curr:regal-orb" && i.quantity == 4));
+        assert!(stash
+            .items
+            .iter()
+            .any(|i| i.id == "curr:omen-of-whittling" && i.quantity == 1));
+        assert!(stash
+            .items
+            .iter()
+            .any(|i| i.id == "curr:essence-of-electricity" && i.quantity == 5));
+        assert!(!stash.items.iter().any(|i| i.id == "curr:essence-of-flames"));
+
+        // Scanning Currency tab prunes vanished Currency Orbs only; Essences & Omens survive
+        merge_vision_stash_scan(
+            &mut stash,
+            vec![make_vision_item(
+                "curr:exalted-orb",
+                StashDrawer::Currency,
+                "Exalted Orb",
+                "currency",
+                12,
+            )],
+            Some(StashDrawer::Currency),
+        );
+        assert!(stash
+            .items
+            .iter()
+            .any(|i| i.id == "curr:exalted-orb" && i.quantity == 12));
+        assert!(!stash.items.iter().any(|i| i.id == "curr:regal-orb"));
+        assert!(stash
+            .items
+            .iter()
+            .any(|i| i.id == "curr:essence-of-electricity"));
+        assert!(stash.items.iter().any(|i| i.id == "curr:omen-of-whittling"));
+
+        // Scanning Socketables Runes prunes vanished Runes only; Catalysts survive
+        merge_vision_stash_scan(
+            &mut stash,
+            vec![make_vision_item(
+                "sock:storm-rune",
+                StashDrawer::Socketables,
+                "Storm Rune",
+                "rune",
+                8,
+            )],
+            Some(StashDrawer::Socketables),
+        );
+        assert!(stash
+            .items
+            .iter()
+            .any(|i| i.id == "sock:storm-rune" && i.quantity == 8));
+        assert!(!stash.items.iter().any(|i| i.id == "sock:desert-rune"));
+        assert!(stash
+            .items
+            .iter()
+            .any(|i| i.id == "sock:flesh-catalyst" && i.quantity == 6));
+
+        // 2. Brutality (EN) and Brutalidade (PT-BR) Support Gems never misclassify as Uncut Skill Gem
+        let brutality_en = "Item Class: Support Gems\nRarity: Gem\nBrutality\n--------\nLevel: 1\n--------\nSupports any skill that hits enemies.";
+        let parsed_en = parse_poe2_clipboard_any(brutality_en, None).unwrap();
+        match &parsed_en {
+            crate::clipboard::ParsedClipboardEntry::Gem(g) => assert_eq!(g.kind, "support"),
+            other => panic!("expected Gem, got {other:?}"),
+        }
+        match classify_clipboard_entry_to_stash(parsed_en, None, "en") {
+            StashCaptureOutcome::Stack(item, _) => {
+                assert_eq!(item.kind, "cut_gem");
+                assert_eq!(item.canonical_en, "Brutality");
+                assert_eq!(item.id, "gem:brutality:lv1");
+            }
+            other => panic!("expected Stack, got {other:?}"),
+        }
+
+        let brutalidade_pt = "Classe do Item: Gemas de Reforço\nRaridade: Gema\nBrutalidade\n--------\nNível: 1\n--------\nReforça qualquer habilidade que acerta inimigos.";
+        let parsed_pt = parse_poe2_clipboard_any(brutalidade_pt, None).unwrap();
+        match &parsed_pt {
+            crate::clipboard::ParsedClipboardEntry::Gem(g) => assert_eq!(g.kind, "support"),
+            other => panic!("expected Gem, got {other:?}"),
+        }
+        match classify_clipboard_entry_to_stash(parsed_pt, None, "pt-BR") {
+            StashCaptureOutcome::Stack(item, _) => {
+                assert_eq!(item.kind, "cut_gem");
+                assert_eq!(item.canonical_en, "Brutalidade");
+                assert_eq!(item.id, "gem:brutalidade:lv1");
+            }
+            other => panic!("expected Stack, got {other:?}"),
+        }
+
+        // Uncut Support Gem where only item_class carries "Support" still resolves to uncut_support
+        let uncut_cls_support = "Item Class: Uncut Support Gems\nRarity: Currency\nUncut Gem\n--------\nLevel: 2\n--------\nCreates a Support Gem";
+        let parsed_uncut = parse_poe2_clipboard_any(uncut_cls_support, None).unwrap();
+        match classify_clipboard_entry_to_stash(parsed_uncut, None, "en") {
+            StashCaptureOutcome::Stack(item, _) => {
+                assert_eq!(item.kind, "uncut_support");
+                assert_eq!(item.canonical_en, "Uncut Support Gem");
+                assert_eq!(item.id, "gem:uncut-support-gem:lv2");
+            }
+            other => panic!("expected Stack, got {other:?}"),
+        }
+
+        // 3. Tiered Runes and Tiered Currencies (EN + PT-BR) keep distinct canonical names, IDs, and rune res_bonus
+        let lesser_storm = lookup_canonical_rune("Lesser Storm Rune").unwrap();
+        let base_storm = lookup_canonical_rune("Storm Rune").unwrap();
+        let greater_storm = lookup_canonical_rune("Greater Storm Rune").unwrap();
+        let perfect_storm = lookup_canonical_rune("Perfect Storm Rune").unwrap();
+        assert_eq!(lesser_storm.canonical_en, "Lesser Storm Rune");
+        assert_eq!(lesser_storm.res_bonus, 10);
+        assert_eq!(base_storm.canonical_en, "Storm Rune");
+        assert_eq!(base_storm.res_bonus, 12);
+        assert_eq!(greater_storm.canonical_en, "Greater Storm Rune");
+        assert_eq!(greater_storm.res_bonus, 18);
+        assert_eq!(perfect_storm.canonical_en, "Perfect Storm Rune");
+        assert_eq!(perfect_storm.res_bonus, 22);
+
+        assert_eq!(
+            lookup_canonical_rune("Runa da Tempestade Menor")
+                .unwrap()
+                .canonical_en,
+            "Lesser Storm Rune"
+        );
+        assert_eq!(
+            lookup_canonical_rune("Runa Menor da Tempestade")
+                .unwrap()
+                .res_bonus,
+            10
+        );
+        assert_eq!(
+            lookup_canonical_rune("Runa da Tempestade Superior")
+                .unwrap()
+                .canonical_en,
+            "Greater Storm Rune"
+        );
+        assert_eq!(
+            lookup_canonical_rune("Runa da Tempestade Maior")
+                .unwrap()
+                .res_bonus,
+            18
+        );
+
+        let lesser_stack = canonicalize_stash_stack_fields(
+            StashDrawer::Socketables,
+            "Lesser Storm Rune",
+            None,
+            None,
+            None,
+            None,
+            "en",
+        );
+        let greater_stack = canonicalize_stash_stack_fields(
+            StashDrawer::Socketables,
+            "Runa da Tempestade Maior",
+            None,
+            None,
+            None,
+            None,
+            "pt-BR",
+        );
+        assert_eq!(lesser_stack.id, "sock:lesser-storm-rune");
+        assert_eq!(greater_stack.id, "sock:greater-storm-rune");
+        assert_ne!(lesser_stack.id, greater_stack.id);
+
+        let (g_ex_canon, _, _) = lookup_canonical_currency("Greater Exalted Orb").unwrap();
+        let (p_ex_canon, _, _) = lookup_canonical_currency("Orbe Exaltado Perfeito").unwrap();
+        let (g_chaos_canon, _, _) = lookup_canonical_currency("Orbe do Caos Maior").unwrap();
+        assert_eq!(g_ex_canon, "Greater Exalted Orb");
+        assert_eq!(p_ex_canon, "Perfect Exalted Orb");
+        assert_eq!(g_chaos_canon, "Greater Chaos Orb");
+        assert!(
+            lookup_canonical_currency("Exalted Shard").is_none(),
+            "unrelated names must not collapse onto Exalted Orb via substring match"
+        );
+
+        // 4. Multi-level jump (32 -> 34) persists across subsequent reconcile(..., None) calls until level changes
+        let mut jump_snap = LiveCharacterSnapshot::default();
+        jump_snap.character.level = Some(34);
+        let mut jump_ledger = CharacterLedger::new("jump-persist");
+        jump_ledger.held_items.push(EvaluatedDrop {
+            id: "held-lv33".to_string(),
+            item: CapturedStashItem {
+                id: "held-lv33".to_string(),
+                category: "equipment".to_string(),
+                slot: GearSlot::Ring1,
+                item_class: "Rings".to_string(),
+                rarity: ItemRarity::Rare,
+                name: "Dawn Signet".to_string(),
+                base_type: "Ruby Ring".to_string(),
+                item_level: Some(36),
+                quality: None,
+                sockets: None,
+                requirements: vec!["Level 33".to_string()],
+                implicits: Vec::new(),
+                explicits: Vec::new(),
+                runes_and_enchants: Vec::new(),
+                raw_text: None,
+                source: DataSource::Clipboard,
+                captured_at: now,
+            },
+            verdict: DropVerdict::Keep,
+            score: 60,
+            headline: "Stored ring".to_string(),
+            comparison: Vec::new(),
+            reasoning: String::new(),
+            equipped_item_name: None,
+            evaluated_by: "test".to_string(),
+            evaluated_at: now,
+            from_cache: false,
+            stash_tag: None,
+            required_level: Some(33),
+            audit_action: None,
+            audit_note: None,
+        });
+
+        let unlocked1 = reconcile_stash_with_snapshot(&mut jump_ledger, &jump_snap, "en", Some(32));
+        assert_eq!(jump_ledger.smart_stash.last_level_jump, Some((32, 34)));
+        assert!(unlocked1.iter().any(|t| t.contains("Dawn Signet")));
+        assert!(jump_ledger
+            .smart_stash
+            .alerts
+            .iter()
+            .any(|a| a.kind == StashAlertKind::LevelUnlocked
+                && a.item_id.as_deref() == Some("held-lv33")));
+
+        // Subsequent poll/sweeper call with prev_level = None at Lv 34 must preserve the alert!
+        let _ = reconcile_stash_with_snapshot(&mut jump_ledger, &jump_snap, "en", None);
+        assert_eq!(jump_ledger.smart_stash.last_level_jump, Some((32, 34)));
+        assert!(
+            jump_ledger
+                .smart_stash
+                .alerts
+                .iter()
+                .any(|a| a.kind == StashAlertKind::LevelUnlocked && a.item_id.as_deref() == Some("held-lv33")),
+            "subsequent reconcile with prev_level=None must preserve multi-level jump LevelUnlocked alert at same level"
+        );
+
+        // Advancing to Lv 35 clears the stale jump and expires the Lv 33 LevelUnlocked alert
+        jump_snap.character.level = Some(35);
+        let _ = reconcile_stash_with_snapshot(&mut jump_ledger, &jump_snap, "en", None);
+        assert_eq!(jump_ledger.smart_stash.last_level_jump, None);
+        assert!(
+            !jump_ledger
+                .smart_stash
+                .alerts
+                .iter()
+                .any(|a| a.kind == StashAlertKind::LevelUnlocked),
+            "changing character level must clear stale last_level_jump"
+        );
+
+        // 5. Offhand1 EmptySocketRune alerts fire for Shields/Bucklers/Foci only, NOT dual-wield weapons or Quivers
+        let mut offhand_ledger = CharacterLedger::new("offhand");
+        offhand_ledger.smart_stash.items = vec![
+            StashStackItem {
+                id: "sock:lesser-storm-rune".to_string(),
+                drawer: StashDrawer::Socketables,
+                name: "Lesser Storm Rune".to_string(),
+                canonical_en: "Lesser Storm Rune".to_string(),
+                kind: "rune".to_string(),
+                quantity: 2,
+                level: None,
+                effect: "+10% Lightning Res".to_string(),
+                mods: Vec::new(),
+                stash_tag: None,
+                source: DataSource::Clipboard,
+                updated_at: now,
+            },
+            StashStackItem {
+                id: "sock:greater-storm-rune".to_string(),
+                drawer: StashDrawer::Socketables,
+                name: "Greater Storm Rune".to_string(),
+                canonical_en: "Greater Storm Rune".to_string(),
+                kind: "rune".to_string(),
+                quantity: 1,
+                level: None,
+                effect: "+18% Lightning Res".to_string(),
+                mods: Vec::new(),
+                stash_tag: None,
+                source: DataSource::Clipboard,
+                updated_at: now,
+            },
+        ];
+
+        // Dual-wielded 1H weapon in Offhand1 must NOT trigger armour resistance rune alert
+        let mut dw_snap = LiveCharacterSnapshot::default();
+        let offhand_mace = parse_poe2_clipboard_item(
+            "Item Class: One Hand Maces\nRarity: Rare\nSkull Crusher\nBrigand Mace\n--------\nSockets: S\n--------\nItem Level: 30\n--------\n+20% increased Physical Damage\n",
+            Some(GearSlot::Offhand1),
+        )
+        .unwrap();
+        dw_snap
+            .equipped_items
+            .insert("Offhand1".to_string(), offhand_mace);
+        reconcile_stash_with_snapshot(&mut offhand_ledger, &dw_snap, "en", None);
+        assert!(
+            !offhand_ledger
+                .smart_stash
+                .alerts
+                .iter()
+                .any(|a| a.kind == StashAlertKind::EmptySocketRune),
+            "dual-wield weapon in Offhand1 must not trigger armour EmptySocketRune alert"
+        );
+
+        // Quiver in Offhand1 must NOT trigger armour resistance rune alert
+        let mut quiver_snap = LiveCharacterSnapshot::default();
+        let offhand_quiver = parse_poe2_clipboard_item(
+            "Item Class: Quivers\nRarity: Rare\nWind Quiver\nBroadhead Quiver\n--------\nSockets: S\n--------\nItem Level: 30\n--------\n+15% to Attack Speed\n",
+            Some(GearSlot::Offhand1),
+        )
+        .unwrap();
+        quiver_snap
+            .equipped_items
+            .insert("Offhand1".to_string(), offhand_quiver);
+        reconcile_stash_with_snapshot(&mut offhand_ledger, &quiver_snap, "en", None);
+        assert!(
+            !offhand_ledger
+                .smart_stash
+                .alerts
+                .iter()
+                .any(|a| a.kind == StashAlertKind::EmptySocketRune),
+            "quiver in Offhand1 must not trigger armour EmptySocketRune alert"
+        );
+
+        // Shield / Focus in Offhand1 DOES trigger EmptySocketRune and picks Greater Storm Rune (+18%) over Lesser (+10%)
+        let mut focus_snap = LiveCharacterSnapshot::default();
+        let offhand_focus = parse_poe2_clipboard_item(
+            "Classe do Item: Focos\nRaridade: Raro\nFoco do Trovão\nCrystal Focus\n--------\nSockets: S\n--------\nItem Level: 30\n--------\n+40 to maximum Energy Shield\n",
+            Some(GearSlot::Offhand1),
+        )
+        .unwrap();
+        focus_snap
+            .equipped_items
+            .insert("Offhand1".to_string(), offhand_focus);
+        reconcile_stash_with_snapshot(&mut offhand_ledger, &focus_snap, "en", None);
+        let focus_alert = offhand_ledger
+            .smart_stash
+            .alerts
+            .iter()
+            .find(|a| a.kind == StashAlertKind::EmptySocketRune)
+            .expect("Focus in Offhand1 must trigger EmptySocketRune alert");
+        assert_eq!(focus_alert.target_slot.as_deref(), Some("Offhand1"));
+        assert_eq!(
+            focus_alert.item_id.as_deref(),
+            Some("sock:greater-storm-rune")
+        );
+        assert!(
+            focus_alert.detail.contains("+18%"),
+            "must report Greater Storm Rune's +18% bonus, got: {}",
+            focus_alert.detail
+        );
+    }
+
+    #[tokio::test]
+    async fn smart_stash_round3_stack_size_spirit_gem_alert_priority_and_socketables() {
+        use crate::clipboard::{parse_poe2_clipboard_any, ParsedClipboardEntry};
+        use crate::ledger::{CharacterLedger, DropVerdict, EvaluatedDrop};
+        use crate::models::{CapturedGem, CapturedStashItem, DataSource, GearSlot, ItemRarity};
+        use crate::stash::{
+            canonicalize_stash_stack_fields, classify_clipboard_entry_to_stash,
+            lookup_canonical_uncut_gem, merge_vision_stash_scan, reconcile_stash_with_snapshot,
+            upsert_stash_stack, SmartStash, StashAlertKind, StashCaptureOutcome, StashDrawer,
+            StashStackItem, UpsertQuantityMode,
+        };
+        use chrono::Utc;
+
+        let now = Utc::now();
+
+        // 1. Ctrl+C stackable Currency and Tiered/Unlisted Runes & Soul Cores never leak Stack Size into effect
+        //    and preserve Armour:/Armadura:/Martial Weapons: socket effects while equipment still skips base stats.
+        let exalted_en = "Item Class: Stackable Currency\nRarity: Currency\nExalted Orb\n--------\nStack Size: 4/20\n--------\nAugments a Rare item with a new random modifier";
+        match classify_clipboard_entry_to_stash(
+            parse_poe2_clipboard_any(exalted_en, None).unwrap(),
+            None,
+            "en",
+        ) {
+            StashCaptureOutcome::Stack(item, mode) => {
+                assert_eq!(mode, UpsertQuantityMode::Set);
+                assert_eq!(item.quantity, 4);
+                assert_eq!(
+                    item.effect,
+                    "Augments a Rare item with a new random modifier"
+                );
+                assert!(
+                    !item.mods.iter().any(|m| m.contains("Stack Size")),
+                    "Stack Size must not enter currency mods: {:?}",
+                    item.mods
+                );
+            }
+            other => panic!("expected Stack, got {other:?}"),
+        }
+
+        let exalted_stack_only =
+            "Item Class: Stackable Currency\nRarity: Currency\nExalted Orb\n--------\nStack Size: 2/20";
+        match classify_clipboard_entry_to_stash(
+            parse_poe2_clipboard_any(exalted_stack_only, None).unwrap(),
+            None,
+            "en",
+        ) {
+            StashCaptureOutcome::Stack(item, _) => {
+                assert_eq!(item.quantity, 2);
+                assert_eq!(item.effect, "Adds 1 modifier to a Rare item");
+                assert!(item.mods.is_empty());
+            }
+            other => panic!("expected Stack, got {other:?}"),
+        }
+
+        let exalted_pt = "Classe do Item: Moeda Empilhável\nRaridade: Moeda\nOrbe Exaltado\n--------\nTamanho da Pilha: 3/20\n--------\nMelhora um item raro com um novo modificador";
+        match classify_clipboard_entry_to_stash(
+            parse_poe2_clipboard_any(exalted_pt, None).unwrap(),
+            None,
+            "pt-BR",
+        ) {
+            StashCaptureOutcome::Stack(item, _) => {
+                assert_eq!(item.quantity, 3);
+                assert_eq!(item.effect, "Melhora um item raro com um novo modificador");
+                assert!(!item.effect.contains("Tamanho da Pilha"));
+            }
+            other => panic!("expected Stack, got {other:?}"),
+        }
+
+        // Tiered non-res Rune (Greater Body Rune) keeps Martial Weapons:/Armour: socket effects, not Stack Size
+        let greater_body_rune = "Item Class: Socketable\nRarity: Currency\nGreater Body Rune\n--------\nStack Size: 2/10\n--------\nMartial Weapons: Leeches 4% of Physical Damage as Life\nArmour: +40 to maximum Life\n--------\nPlace into an empty Rune Socket in a Martial Weapon or Armour.";
+        match classify_clipboard_entry_to_stash(
+            parse_poe2_clipboard_any(greater_body_rune, None).unwrap(),
+            None,
+            "en",
+        ) {
+            StashCaptureOutcome::Stack(item, mode) => {
+                assert_eq!(mode, UpsertQuantityMode::Set);
+                assert_eq!(item.drawer, StashDrawer::Socketables);
+                assert_eq!(item.canonical_en, "Greater Body Rune");
+                assert_eq!(item.quantity, 2);
+                assert_eq!(
+                    item.effect,
+                    "Martial Weapons: Leeches 4% of Physical Damage as Life"
+                );
+                assert!(item.mods.iter().any(|m| m == "Armour: +40 to maximum Life"));
+                assert!(!item.mods.iter().any(|m| m.contains("Stack Size")));
+            }
+            other => panic!("expected Stack, got {other:?}"),
+        }
+
+        // Unlisted Soul Core (EN + PT-BR Pilha/Armadura) preserves Armour:/Armadura: socket effect
+        let unlisted_soul_core = "Item Class: Socketable\nRarity: Currency\nSoul Core of Citaqualotl\n--------\nStack Size: 3/10\n--------\nArmour: +5% to all Elemental Resistances\nMartial Weapons: 30% increased Elemental Damage with Attacks";
+        match classify_clipboard_entry_to_stash(
+            parse_poe2_clipboard_any(unlisted_soul_core, None).unwrap(),
+            None,
+            "en",
+        ) {
+            StashCaptureOutcome::Stack(item, _) => {
+                assert_eq!(item.drawer, StashDrawer::Socketables);
+                assert_eq!(item.kind, "soul_core");
+                assert_eq!(item.quantity, 3);
+                assert_eq!(item.effect, "Armour: +5% to all Elemental Resistances");
+                assert!(item
+                    .mods
+                    .iter()
+                    .any(|m| m == "Martial Weapons: 30% increased Elemental Damage with Attacks"));
+            }
+            other => panic!("expected Stack, got {other:?}"),
+        }
+
+        let unlisted_rune_pt = "Classe do Item: Encaixáveis\nRaridade: Moeda\nRuna de Liderança Maior\n--------\nPilha: 5/10\n--------\nArmadura: +15% de aumento de Espírito";
+        match classify_clipboard_entry_to_stash(
+            parse_poe2_clipboard_any(unlisted_rune_pt, None).unwrap(),
+            None,
+            "pt-BR",
+        ) {
+            StashCaptureOutcome::Stack(item, _) => {
+                assert_eq!(item.drawer, StashDrawer::Socketables);
+                assert_eq!(item.quantity, 5);
+                assert_eq!(item.effect, "Armadura: +15% de aumento de Espírito");
+                assert!(!item.mods.iter().any(|m| m.contains("Pilha")));
+            }
+            other => panic!("expected Stack, got {other:?}"),
+        }
+
+        // Equipment base Armour: stat section must still be skipped (no regression on gear parsing)
+        let rare_helm = parse_poe2_clipboard_item(
+            "Item Class: Helmets\nRarity: Rare\nIron Crown\nCultist Crown\n--------\nArmour: 125\n--------\n+42 to maximum Life",
+            None,
+        )
+        .unwrap();
+        assert_eq!(rare_helm.explicits, vec!["+42 to maximum Life"]);
+
+        // 2. PT-BR Uncut Spirit Gems ('Gema Espiritual Bruta' / 'Gemas Espirituais Brutas') and cut PT-BR Spirit Gems
+        assert_eq!(
+            lookup_canonical_uncut_gem("Gema Espiritual Bruta (Nível 9)"),
+            Some(("Uncut Spirit Gem", "uncut_spirit"))
+        );
+        assert_eq!(
+            lookup_canonical_uncut_gem("Gemas Espirituais Brutas"),
+            Some(("Uncut Spirit Gem", "uncut_spirit"))
+        );
+
+        let uncut_spirit_pt = "Classe do Item: Gemas Espirituais Brutas\nRaridade: Moeda\nGema Espiritual Bruta (Nível 9)\n--------\nNível: 9\n--------\nClique com o botão direito para gravar uma Gema Espiritual";
+        let parsed_uncut_spirit = parse_poe2_clipboard_any(uncut_spirit_pt, None).unwrap();
+        match &parsed_uncut_spirit {
+            ParsedClipboardEntry::Gem(g) => {
+                assert_eq!(g.kind, "uncut");
+                assert_eq!(g.level, Some(9));
+            }
+            other => panic!("expected Gem, got {other:?}"),
+        }
+        let spirit_stack =
+            match classify_clipboard_entry_to_stash(parsed_uncut_spirit, None, "pt-BR") {
+                StashCaptureOutcome::Stack(item, _) => {
+                    assert_eq!(item.drawer, StashDrawer::Gems);
+                    assert_eq!(item.kind, "uncut_spirit");
+                    assert_eq!(item.canonical_en, "Uncut Spirit Gem");
+                    assert_eq!(item.id, "gem:uncut-spirit-gem:lv9");
+                    item
+                }
+                other => panic!("expected Stack, got {other:?}"),
+            };
+
+        // Generic name 'Gema Bruta' with Item Class 'Gemas Espirituais Brutas' also resolves to uncut_spirit
+        let generic_uncut_spirit_pt = "Classe do Item: Gemas Espirituais Brutas\nRaridade: Moeda\nGema Bruta\n--------\nNível: 7\n--------\nCria uma Gema Espiritual";
+        match classify_clipboard_entry_to_stash(
+            parse_poe2_clipboard_any(generic_uncut_spirit_pt, None).unwrap(),
+            None,
+            "pt-BR",
+        ) {
+            StashCaptureOutcome::Stack(item, _) => {
+                assert_eq!(item.kind, "uncut_spirit");
+                assert_eq!(item.canonical_en, "Uncut Spirit Gem");
+                assert_eq!(item.id, "gem:uncut-spirit-gem:lv7");
+            }
+            other => panic!("expected Stack, got {other:?}"),
+        }
+
+        // Cut PT-BR Spirit Gem must infer kind == "spirit", not "active"
+        let cut_spirit_pt = "Classe do Item: Gemas Espirituais\nRaridade: Gema\nArauto do Trovão\n--------\nRaio, Arauto, Persistente\nNível: 8\nReserva: 30 de Espírito\n--------\nConcede um efeito persistente";
+        let parsed_cut_spirit = parse_poe2_clipboard_any(cut_spirit_pt, None).unwrap();
+        match &parsed_cut_spirit {
+            ParsedClipboardEntry::Gem(g) => {
+                assert_eq!(g.kind, "spirit");
+                assert_eq!(g.level, Some(8));
+            }
+            other => panic!("expected Gem, got {other:?}"),
+        }
+        match classify_clipboard_entry_to_stash(parsed_cut_spirit, None, "pt-BR") {
+            StashCaptureOutcome::Stack(item, _) => {
+                assert_eq!(item.kind, "cut_gem");
+                assert_eq!(item.id, "gem:arauto-do-trovao:lv8");
+            }
+            other => panic!("expected Stack, got {other:?}"),
+        }
+
+        // Uncut Spirit Gem Lv 9 must NOT collide with Uncut Skill Gem Lv 9 or trigger false UncutGemReady alert
+        let mut spirit_ledger = CharacterLedger::new("pt-spirit");
+        upsert_stash_stack(
+            &mut spirit_ledger.smart_stash,
+            spirit_stack,
+            UpsertQuantityMode::Add,
+        );
+        let mut spirit_snap = LiveCharacterSnapshot::default();
+        spirit_snap.character.level = Some(40);
+        spirit_snap.captured_gems.push(CapturedGem {
+            id: "gem-spark".to_string(),
+            name: "Spark".to_string(),
+            kind: "active".to_string(),
+            item_class: "Skill Gems".to_string(),
+            level: Some(8),
+            quality: None,
+            tags: Vec::new(),
+            cost: None,
+            cast_time: None,
+            requirements: Vec::new(),
+            mods: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: now,
+        });
+        reconcile_stash_with_snapshot(&mut spirit_ledger, &spirit_snap, "pt-BR", None);
+        assert!(
+            !spirit_ledger
+                .smart_stash
+                .alerts
+                .iter()
+                .any(|a| a.kind == StashAlertKind::UncutGemReady),
+            "Gema Espiritual Bruta must not fire false UncutGemReady alerts for active skills"
+        );
+
+        // 3. Alert priority sorting: with 6+ held ReadyUpgrade items before LevelUnlocked,
+        //    LevelUnlocked (0), EmptySocketRune (1), and UncutGemReady (2) stay at the head of smart_stash.alerts
+        let mut prio_ledger = CharacterLedger::new("alert-priority");
+        for idx in 0..7 {
+            prio_ledger.held_items.push(EvaluatedDrop {
+                id: format!("held-upg-{idx}"),
+                item: CapturedStashItem {
+                    id: format!("held-upg-{idx}"),
+                    category: "equipment".to_string(),
+                    slot: GearSlot::Ring1,
+                    item_class: "Rings".to_string(),
+                    rarity: ItemRarity::Rare,
+                    name: format!("Upgrade Ring {idx}"),
+                    base_type: "Topaz Ring".to_string(),
+                    item_level: Some(30),
+                    quality: None,
+                    sockets: None,
+                    requirements: vec!["Level 25".to_string()],
+                    implicits: Vec::new(),
+                    explicits: Vec::new(),
+                    runes_and_enchants: Vec::new(),
+                    raw_text: None,
+                    source: DataSource::Clipboard,
+                    captured_at: now,
+                },
+                verdict: DropVerdict::Upgrade,
+                score: 80 + idx as u8,
+                headline: format!("Upgrade #{idx}"),
+                comparison: Vec::new(),
+                reasoning: String::new(),
+                equipped_item_name: None,
+                evaluated_by: "test".to_string(),
+                evaluated_at: now,
+                from_cache: false,
+                stash_tag: None,
+                required_level: Some(25),
+                audit_action: None,
+                audit_note: None,
+            });
+        }
+        // Append LevelUnlocked item AFTER the 7 ReadyUpgrade items
+        prio_ledger.held_items.push(EvaluatedDrop {
+            id: "held-unlock-34".to_string(),
+            item: CapturedStashItem {
+                id: "held-unlock-34".to_string(),
+                category: "equipment".to_string(),
+                slot: GearSlot::Amulet,
+                item_class: "Amulets".to_string(),
+                rarity: ItemRarity::Rare,
+                name: "Aurora Amulet".to_string(),
+                base_type: "Jade Amulet".to_string(),
+                item_level: Some(36),
+                quality: None,
+                sockets: None,
+                requirements: vec!["Level 34".to_string()],
+                implicits: Vec::new(),
+                explicits: Vec::new(),
+                runes_and_enchants: Vec::new(),
+                raw_text: None,
+                source: DataSource::Clipboard,
+                captured_at: now,
+            },
+            verdict: DropVerdict::Keep,
+            score: 75,
+            headline: "Stored amulet".to_string(),
+            comparison: Vec::new(),
+            reasoning: String::new(),
+            equipped_item_name: None,
+            evaluated_by: "test".to_string(),
+            evaluated_at: now,
+            from_cache: false,
+            stash_tag: None,
+            required_level: Some(34),
+            audit_action: None,
+            audit_note: None,
+        });
+
+        prio_ledger.smart_stash.items = vec![
+            StashStackItem {
+                id: "sock:storm-rune".to_string(),
+                drawer: StashDrawer::Socketables,
+                name: "Storm Rune".to_string(),
+                canonical_en: "Storm Rune".to_string(),
+                kind: "rune".to_string(),
+                quantity: 2,
+                level: None,
+                effect: "+12% Lightning Res".to_string(),
+                mods: Vec::new(),
+                stash_tag: None,
+                source: DataSource::Clipboard,
+                updated_at: now,
+            },
+            StashStackItem {
+                id: "gem:uncut-skill-gem:lv10".to_string(),
+                drawer: StashDrawer::Gems,
+                name: "Uncut Skill Gem".to_string(),
+                canonical_en: "Uncut Skill Gem".to_string(),
+                kind: "uncut_skill".to_string(),
+                quantity: 1,
+                level: Some(10),
+                effect: "Engrave or upgrade a matching gem".to_string(),
+                mods: Vec::new(),
+                stash_tag: None,
+                source: DataSource::Clipboard,
+                updated_at: now,
+            },
+        ];
+
+        let mut prio_snap = LiveCharacterSnapshot::default();
+        prio_snap.character.level = Some(34);
+        let empty_sock_helm = parse_poe2_clipboard_item(
+            "Item Class: Helmets\nRarity: Rare\nStorm Helm\nCultist Crown\n--------\nSockets: S\n--------\nItem Level: 30\n--------\n+20% to Fire Resistance\n",
+            None,
+        )
+        .unwrap();
+        prio_snap
+            .equipped_items
+            .insert("Helmet".to_string(), empty_sock_helm);
+        prio_snap.captured_gems.push(CapturedGem {
+            id: "gem-entangle".to_string(),
+            name: "Entangle".to_string(),
+            kind: "active".to_string(),
+            item_class: "Skill Gems".to_string(),
+            level: Some(8),
+            quality: None,
+            tags: Vec::new(),
+            cost: None,
+            cast_time: None,
+            requirements: Vec::new(),
+            mods: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: now,
+        });
+
+        reconcile_stash_with_snapshot(&mut prio_ledger, &prio_snap, "en", Some(33));
+        assert_eq!(prio_ledger.smart_stash.alerts.len(), 6);
+        assert_eq!(
+            prio_ledger.smart_stash.alerts[0].kind,
+            StashAlertKind::LevelUnlocked
+        );
+        assert_eq!(
+            prio_ledger.smart_stash.alerts[1].kind,
+            StashAlertKind::EmptySocketRune
+        );
+        assert_eq!(
+            prio_ledger.smart_stash.alerts[2].kind,
+            StashAlertKind::UncutGemReady
+        );
+        assert_eq!(
+            prio_ledger.smart_stash.alerts[3].kind,
+            StashAlertKind::ReadyUpgrade
+        );
+        assert_eq!(
+            prio_ledger.smart_stash.alerts[3].item_id.as_deref(),
+            Some("held-upg-0"),
+            "stable sort must preserve original relative order among ReadyUpgrade alerts"
+        );
+        assert_eq!(
+            prio_ledger.smart_stash.alerts[4].item_id.as_deref(),
+            Some("held-upg-1")
+        );
+        assert_eq!(
+            prio_ledger.smart_stash.alerts[5].item_id.as_deref(),
+            Some("held-upg-2")
+        );
+
+        // 4. Catalysts, unlisted Soul Cores, and explicit socketable kinds always canonicalize into Socketables ('sock:...')
+        let vision_catalyst = canonicalize_stash_stack_fields(
+            StashDrawer::Currency,
+            "Flesh Catalyst",
+            Some("Flesh Catalyst"),
+            Some("catalyst"),
+            None,
+            None,
+            "en",
+        );
+        assert_eq!(vision_catalyst.drawer, StashDrawer::Socketables);
+        assert_eq!(vision_catalyst.kind, "catalyst");
+        assert_eq!(vision_catalyst.id, "sock:flesh-catalyst");
+
+        let pt_catalyst = canonicalize_stash_stack_fields(
+            StashDrawer::Currency,
+            "Catalisador de Carne",
+            None,
+            None,
+            None,
+            None,
+            "pt-BR",
+        );
+        assert_eq!(pt_catalyst.drawer, StashDrawer::Socketables);
+        assert_eq!(pt_catalyst.kind, "catalyst");
+        assert_eq!(pt_catalyst.id, "sock:catalisador-de-carne");
+
+        let unlisted_sc = canonicalize_stash_stack_fields(
+            StashDrawer::Currency,
+            "Soul Core of Citaqualotl",
+            None,
+            Some("currency"),
+            None,
+            None,
+            "en",
+        );
+        assert_eq!(unlisted_sc.drawer, StashDrawer::Socketables);
+        assert_eq!(unlisted_sc.kind, "soul_core");
+        assert_eq!(unlisted_sc.id, "sock:soul-core-of-citaqualotl");
+
+        let unlisted_sc_pt = canonicalize_stash_stack_fields(
+            StashDrawer::Currency,
+            "Núcleo de Alma de Citaqualotl",
+            None,
+            None,
+            None,
+            None,
+            "pt-BR",
+        );
+        assert_eq!(unlisted_sc_pt.drawer, StashDrawer::Socketables);
+        assert_eq!(unlisted_sc_pt.kind, "soul_core");
+        assert_eq!(unlisted_sc_pt.id, "sock:nucleo-de-alma-de-citaqualotl");
+
+        let explicit_rune = canonicalize_stash_stack_fields(
+            StashDrawer::Currency,
+            "Greater Rune of Leadership",
+            None,
+            Some("rune"),
+            None,
+            None,
+            "en",
+        );
+        assert_eq!(explicit_rune.drawer, StashDrawer::Socketables);
+        assert_eq!(explicit_rune.kind, "rune");
+        assert_eq!(explicit_rune.id, "sock:greater-rune-of-leadership");
+
+        // Defense-in-depth: even a raw Currency-drawer catalyst item in Vision Scan must not prune Currency Orbs
+        let mut defense_stash = SmartStash::default();
+        defense_stash.items.push(StashStackItem {
+            id: "curr:exalted-orb".to_string(),
+            drawer: StashDrawer::Currency,
+            name: "Exalted Orb".to_string(),
+            canonical_en: "Exalted Orb".to_string(),
+            kind: "currency".to_string(),
+            quantity: 10,
+            level: None,
+            effect: String::new(),
+            mods: Vec::new(),
+            stash_tag: None,
+            source: DataSource::ScreenVision,
+            updated_at: now,
+        });
+        merge_vision_stash_scan(
+            &mut defense_stash,
+            vec![StashStackItem {
+                id: "curr:flesh-catalyst".to_string(),
+                drawer: StashDrawer::Currency,
+                name: "Flesh Catalyst".to_string(),
+                canonical_en: "Flesh Catalyst".to_string(),
+                kind: "catalyst".to_string(),
+                quantity: 4,
+                level: None,
+                effect: String::new(),
+                mods: Vec::new(),
+                stash_tag: None,
+                source: DataSource::ScreenVision,
+                updated_at: now,
+            }],
+            Some(StashDrawer::Currency),
+        );
+        assert!(
+            defense_stash
+                .items
+                .iter()
+                .any(|i| i.id == "curr:exalted-orb" && i.quantity == 10),
+            "Currency-drawer catalyst scan must not prune Vision-scanned Currency Orbs"
         );
     }
 }

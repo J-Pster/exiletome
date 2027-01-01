@@ -5,6 +5,15 @@ All notable changes to **ExileTome** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2027-01-01
+
+### Added & Changed
+- **Hybrid Smart Stash ("Baú Inteligente") (`crates/exiletome-core/src/stash.rs`, `StashView.tsx`):**
+  - Replaced manual grid/tab mirroring with 4 auto-organized build-actionable drawers: **Equipment & Bases** (unified single source of truth with Triage `Hold`/`Segurados`), **Gems** (Uncut Skill/Support/Spirit + spare cut gems), **Runes & Jewels** (Socketables + spare Jewels), and **Currency & Craft** (Orbs, Essences, Omens).
+  - Added hybrid capture: 1-click passive Vision **`Scan Tab`** (and `Ctrl+V` / image upload) via `POST /api/stash/scan-image` and `scan_stash_tab_now` to read an entire open PoE 2 Currency, Socketable, or Gem tab in one pass, alongside `CaptureMode::Stash` (`Ctrl+C`) for gear/jewels/stacks and inline `- / +` quantity steppers (`POST /api/stash/item/{id}/quantity`) + optional short location tags (`POST /api/ledger/held/{id}/tag`).
+  - Added deterministic zero-AI live action alerts reconciled automatically on `Client.txt` level-ups and gear edits: **Level-Up Unlocks** (surfaced in Desktop, Overlay HUD, GNOME Wayland bridge, and OS notifications), **Empty Socket + Owned Rune Matcher** (with 1-click `Use 1×`), **Ready Upgrades**, and **Uncut Gem Upgrades**.
+  - Added Quartermaster **Audit Stash** (`POST /api/stash/audit`) classifying stored equipment (`Equip Now`, `Keep`, `Craft Base`, `Sell`) and recommending free upgrades and gem cuts using only resources currently owned, plus fed Smart Stash awareness into Strategist Chat and Drop Triage rubrics.
+
 ## [0.5.0] - 2027-01-01
 
 ### Added & Changed

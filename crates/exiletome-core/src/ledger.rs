@@ -1,4 +1,8 @@
 use crate::models::{CapturedStashItem, LiveCharacterSnapshot};
+use crate::stash::{
+    build_compact_stash_budget_line, build_smart_stash_ai_summary, parse_required_level,
+    reconcile_stash_with_snapshot, SmartStash, StashAuditAction,
+};
 use crate::store::{load_json_or_default, save_json_atomic};
 use chrono::{DateTime, Utc};
 use regex::Regex;
@@ -120,6 +124,17 @@ pub struct EvaluatedDrop {
     pub evaluated_at: DateTime<Utc>,
     #[serde(default)]
     pub from_cache: bool,
+    /// Optional short user location tag when stored in Smart Stash (e.g. `"Aba 3"`, `"Boss"`, `"Venda"`).
+    #[serde(default)]
+    pub stash_tag: Option<String>,
+    /// Deterministically parsed required character level (`Requires Level N` / `Requer Nível N`).
+    #[serde(default)]
+    pub required_level: Option<u32>,
+    /// Optional AI Stash Audit verdict (`equip_now` | `keep_later` | `craft_base` | `sell_disenchant`).
+    #[serde(default)]
+    pub audit_action: Option<StashAuditAction>,
+    #[serde(default)]
+    pub audit_note: Option<String>,
 }
 
 /// Persistent AI long-term strategic memory for one Path of Exile 2 character.
@@ -148,9 +163,12 @@ pub struct CharacterLedger {
     pub decisions: Vec<LedgerDecision>,
     #[serde(default)]
     pub triage_items: Vec<EvaluatedDrop>,
-    /// Items the player explicitly chose to hold (`Segurar`) — never auto-expire.
+    /// Items the player explicitly chose to hold (`Segurar`) — unified with Smart Stash Equipment drawer.
     #[serde(default)]
     pub held_items: Vec<EvaluatedDrop>,
+    /// Auto-organized Hybrid Smart Stash (Gems, Runes/Socketables, Currency/Craft + Live Alerts).
+    #[serde(default)]
+    pub smart_stash: SmartStash,
     #[serde(default)]
     pub chat_history: Vec<ChatTurn>,
     pub updated_at: DateTime<Utc>,
@@ -171,6 +189,7 @@ impl CharacterLedger {
             decisions: Vec::new(),
             triage_items: Vec::new(),
             held_items: Vec::new(),
+            smart_stash: SmartStash::default(),
             chat_history: Vec::new(),
             updated_at: Utc::now(),
         }
@@ -188,6 +207,7 @@ impl CharacterLedger {
             || !self.decisions.is_empty()
             || !self.triage_items.is_empty()
             || !self.held_items.is_empty()
+            || self.smart_stash.has_data()
             || !self.chat_history.is_empty()
     }
 }
@@ -505,10 +525,14 @@ pub fn prune_expired_triage_items(ledger: &mut CharacterLedger, now: DateTime<Ut
     removed
 }
 
-/// Moves a drop from `triage_items` into `held_items` (`Segurados`), where it will never auto-expire.
+/// Moves a drop from `triage_items` into `held_items` (`Baú → Equipamentos`), where it will never auto-expire.
 pub fn hold_triage_drop(ledger: &mut CharacterLedger, eval_id: &str) -> Option<EvaluatedDrop> {
     let pos = ledger.triage_items.iter().position(|t| t.id == eval_id)?;
-    let drop = ledger.triage_items.remove(pos);
+    let mut drop = ledger.triage_items.remove(pos);
+    if drop.required_level.is_none() {
+        drop.required_level =
+            parse_required_level(&drop.item.requirements, drop.item.raw_text.as_deref());
+    }
     ledger.held_items.retain(|h| h.id != drop.id);
     ledger.held_items.insert(0, drop.clone());
     if ledger.held_items.len() > MAX_HELD_ITEMS {
@@ -516,6 +540,68 @@ pub fn hold_triage_drop(ledger: &mut CharacterLedger, eval_id: &str) -> Option<E
     }
     ledger.updated_at = Utc::now();
     Some(drop)
+}
+
+/// Inserts or updates a gear item directly inside `held_items` (`Baú → Equipamentos`).
+/// Preserves existing user `stash_tag`, prior AI evaluation, and audit status when an already-held
+/// item is re-copied via un-evaluated `Smart Stash (Ctrl+C)` capture.
+pub fn push_held_gear_drop(ledger: &mut CharacterLedger, mut drop: EvaluatedDrop) {
+    if drop.required_level.is_none() {
+        drop.required_level =
+            parse_required_level(&drop.item.requirements, drop.item.raw_text.as_deref());
+    }
+    if let Some(pos) = ledger.held_items.iter().position(|existing| {
+        existing.item.name.eq_ignore_ascii_case(&drop.item.name)
+            && existing.item.slot == drop.item.slot
+            && existing.item.item_level == drop.item.item_level
+            && existing.item.explicits == drop.item.explicits
+    }) {
+        let existing = ledger.held_items.remove(pos);
+        if drop.stash_tag.is_none() {
+            drop.stash_tag = existing.stash_tag;
+        }
+        let incoming_is_unevaluated_stash = drop.evaluated_by == "Smart Stash (Ctrl+C)";
+        let existing_was_evaluated = existing.evaluated_by != "Smart Stash (Ctrl+C)";
+        if incoming_is_unevaluated_stash {
+            if existing_was_evaluated {
+                drop.id = existing.id;
+                drop.verdict = existing.verdict;
+                drop.score = existing.score;
+                drop.headline = existing.headline;
+                drop.comparison = existing.comparison;
+                drop.reasoning = existing.reasoning;
+                drop.equipped_item_name = existing.equipped_item_name;
+                drop.evaluated_by = existing.evaluated_by;
+                drop.from_cache = existing.from_cache;
+            }
+            if drop.audit_action.is_none() {
+                drop.audit_action = existing.audit_action;
+                drop.audit_note = existing.audit_note;
+            }
+        }
+    }
+    ledger.held_items.insert(0, drop);
+    if ledger.held_items.len() > MAX_HELD_ITEMS {
+        ledger.held_items.truncate(MAX_HELD_ITEMS);
+    }
+    ledger.updated_at = Utc::now();
+}
+
+/// Reconciles Smart Stash alerts & required levels alongside passive roadmap reconciliation.
+pub fn reconcile_ledger_and_stash(
+    ledger: &mut CharacterLedger,
+    snapshot: &LiveCharacterSnapshot,
+    lang: &str,
+    prev_level: Option<u32>,
+) -> (usize, Vec<String>) {
+    let mut changes = reconcile_ledger_with_snapshot(ledger, snapshot);
+    let prev_alerts = ledger.smart_stash.alerts.clone();
+    let prev_jump = ledger.smart_stash.last_level_jump;
+    let unlocked = reconcile_stash_with_snapshot(ledger, snapshot, lang, prev_level);
+    if ledger.smart_stash.alerts != prev_alerts || ledger.smart_stash.last_level_jump != prev_jump {
+        changes += 1;
+    }
+    (changes, unlocked)
 }
 
 pub fn push_chat_turn(ledger: &mut CharacterLedger, turn: ChatTurn) {
@@ -696,6 +782,7 @@ pub fn build_compact_triage_rubric_json(
             "strategy_summary": ledger.strategy_summary,
             "slot_priorities": slot_targets,
             "active_gems": active_gems,
+            "stash_craft_budget": build_compact_stash_budget_line(ledger),
         }
     })
 }
@@ -849,6 +936,7 @@ pub fn build_ai_context_json_with_tree(
         },
         "equipped_items": equipped_compact,
         "captured_gems": gems_compact,
+        "smart_stash": build_smart_stash_ai_summary(ledger),
         "ledger": {
             "setup_completed": ledger.setup_completed,
             "archetype": ledger.archetype,

@@ -25,6 +25,7 @@ export const SLOT_LABELS: Record<GearSlot, { en: string; pt: string; shortPt: st
 export interface CopyBundle {
   nav: {
     character: string;
+    stash: string;
     strategist: string;
     passives: string;
     overlay: string;
@@ -141,6 +142,51 @@ export interface CopyBundle {
     noMatches: string;
     openStrategist: string;
   };
+  stash: {
+    title: string;
+    itemsCount: string;
+    scanTab: string;
+    scanningTab: string;
+    uploadScan: string;
+    captureCtrlC: string;
+    captureDone: string;
+    captureBanner: string;
+    auditBtn: string;
+    auditing: string;
+    askGemsBtn: string;
+    drawerGear: string;
+    drawerGems: string;
+    drawerSocketables: string;
+    drawerCurrency: string;
+    alertsHeading: string;
+    useOne: string;
+    viewGems: string;
+    addManual: string;
+    addSave: string;
+    addNamePlaceholder: string;
+    addQtyPlaceholder: string;
+    addLvlPlaceholder: string;
+    tagPlaceholder: string;
+    addTag: string;
+    reqLvl: string;
+    unlockedNow: string;
+    readyNow: string;
+    spareJewelsHeading: string;
+    auditPanelTitle: string;
+    auditEmptyHint: string;
+    hybridTip1: string;
+    hybridTip2: string;
+    hybridTip3: string;
+    emptyGear: string;
+    emptyGems: string;
+    emptySocketables: string;
+    emptyCurrency: string;
+    auditEquipNow: string;
+    auditKeepLater: string;
+    auditCraftBase: string;
+    auditSell: string;
+    openStashPill: string;
+  };
   overlay: {
     nextPassive: string;
     noPassive: string;
@@ -232,6 +278,10 @@ export interface CopyBundle {
     exported: string;
     equipped: string;
     held: string;
+    stashCaptured: string;
+    stashScanned: string;
+    stashAudited: string;
+    stashConsumed: string;
     cacheCleared: string;
     treeRefreshed: string;
     gnomeInstalled: string;
@@ -247,6 +297,7 @@ export const COPY: Record<Language, CopyBundle> = {
   'pt-BR': {
     nav: {
       character: 'Personagem',
+      stash: 'Baú',
       strategist: 'Estrategista',
       passives: 'Passivas',
       overlay: 'Overlay',
@@ -363,6 +414,51 @@ export const COPY: Record<Language, CopyBundle> = {
       noMatches: 'Nenhuma passiva encontrada.',
       openStrategist: 'Abrir Estrategista',
     },
+    stash: {
+      title: 'Baú Inteligente',
+      itemsCount: 'itens',
+      scanTab: 'Scan Aba',
+      scanningTab: 'Lendo aba...',
+      uploadScan: 'Enviar Print',
+      captureCtrlC: 'Capturar Ctrl+C',
+      captureDone: 'Concluir',
+      captureBanner: 'Modo Baú ativo — dê Ctrl+C em equipamentos, joias, gemas, runas ou moedas para organizar automaticamente.',
+      auditBtn: 'Auditar Baú',
+      auditing: 'Auditando...',
+      askGemsBtn: 'Qual gema cortar?',
+      drawerGear: 'Equipamentos',
+      drawerGems: 'Gemas',
+      drawerSocketables: 'Runas & Joias',
+      drawerCurrency: 'Moedas & Craft',
+      alertsHeading: 'Ações Prontas do Baú',
+      useOne: 'Usar 1×',
+      viewGems: 'Ver Gemas',
+      addManual: 'Adicionar',
+      addSave: 'Salvar',
+      addNamePlaceholder: 'Ex.: Exalted Orb, Storm Rune, Uncut Skill Gem...',
+      addQtyPlaceholder: 'Qtd',
+      addLvlPlaceholder: 'Nv.',
+      tagPlaceholder: 'Aba 3, Boss, Venda...',
+      addTag: 'Etiqueta',
+      reqLvl: 'Req. Nv.',
+      unlockedNow: 'Destravou!',
+      readyNow: 'Pronto',
+      spareJewelsHeading: 'Joias Reserva',
+      auditPanelTitle: 'Auditoria do Intendente',
+      auditEmptyHint: 'Clique em Auditar Baú para descobrir upgrades grátis com o que você já tem guardado.',
+      hybridTip1: 'Abra Moedas, Runas ou Gemas no jogo e clique Scan Aba (ou cole um print com Ctrl+V).',
+      hybridTip2: 'Use Capturar Ctrl+C ou Segurar na Triagem para equipamentos e joias.',
+      hybridTip3: 'Alertas de Level-Up e sockets vazios disparam automaticamente sem gastar IA.',
+      emptyGear: 'Nenhum equipamento ou base guardado ainda. Clique Segurar na Triagem ou use Capturar Ctrl+C.',
+      emptyGems: 'Nenhuma gema bruta ou reserva registrada. Abra a aba de Gemas e clique Scan Aba ou dê Ctrl+C.',
+      emptySocketables: 'Nenhuma runa ou núcleo registrado. Abra Encaixáveis e clique Scan Aba ou dê Ctrl+C.',
+      emptyCurrency: 'Nenhuma moeda ou essência registrada. Abra a aba de Moedas e clique Scan Aba.',
+      auditEquipNow: 'Equipar Agora',
+      auditKeepLater: 'Guardar',
+      auditCraftBase: 'Base Craft',
+      auditSell: 'Vender',
+      openStashPill: 'Baú',
+    },
     overlay: {
       nextPassive: 'Próxima Passiva',
       noPassive: 'Sem rota definida',
@@ -453,7 +549,11 @@ export const COPY: Record<Language, CopyBundle> = {
       copiedJson: 'JSON copiado',
       exported: 'Arquivo .build exportado',
       equipped: 'Item equipado no personagem',
-      held: 'Item movido para Segurados',
+      held: 'Guardado no Baú → Equipamentos',
+      stashCaptured: 'Salvo no Baú Inteligente',
+      stashScanned: 'Aba do Baú lida com sucesso',
+      stashAudited: 'Auditoria do Baú concluída',
+      stashConsumed: 'Estoque atualizado (-1)',
       cacheCleared: 'Cache LRU limpo',
       treeRefreshed: 'Árvore oficial PoE 2 atualizada',
       gnomeInstalled: 'Extensão GNOME instalada (faça 1 logout/login para ativar)',
@@ -467,6 +567,7 @@ export const COPY: Record<Language, CopyBundle> = {
   en: {
     nav: {
       character: 'Character',
+      stash: 'Stash',
       strategist: 'Strategist',
       passives: 'Passives',
       overlay: 'Overlay',
@@ -583,6 +684,51 @@ export const COPY: Record<Language, CopyBundle> = {
       noMatches: 'No matching passives.',
       openStrategist: 'Open Strategist',
     },
+    stash: {
+      title: 'Smart Stash',
+      itemsCount: 'items',
+      scanTab: 'Scan Tab',
+      scanningTab: 'Scanning...',
+      uploadScan: 'Upload Image',
+      captureCtrlC: 'Capture Ctrl+C',
+      captureDone: 'Done',
+      captureBanner: 'Stash Mode active — press Ctrl+C on gear, jewels, gems, runes, or currency stacks to auto-organize.',
+      auditBtn: 'Audit Stash',
+      auditing: 'Auditing...',
+      askGemsBtn: 'Which gem to cut?',
+      drawerGear: 'Equipment',
+      drawerGems: 'Gems',
+      drawerSocketables: 'Runes & Jewels',
+      drawerCurrency: 'Currency & Craft',
+      alertsHeading: 'Ready Stash Actions',
+      useOne: 'Use 1×',
+      viewGems: 'View Gems',
+      addManual: 'Add Item',
+      addSave: 'Save',
+      addNamePlaceholder: 'e.g. Exalted Orb, Storm Rune, Uncut Skill Gem...',
+      addQtyPlaceholder: 'Qty',
+      addLvlPlaceholder: 'Lv.',
+      tagPlaceholder: 'Tab 3, Boss, Sell...',
+      addTag: 'Tag',
+      reqLvl: 'Req. Lv.',
+      unlockedNow: 'Unlocked!',
+      readyNow: 'Ready',
+      spareJewelsHeading: 'Spare Jewels',
+      auditPanelTitle: 'Quartermaster Audit',
+      auditEmptyHint: 'Run Audit Stash to find free upgrades, gem cuts, and safe sells using only what you already own.',
+      hybridTip1: 'Open Currency, Socketables, or Gems in PoE 2 and click Scan Tab (or Ctrl+V a screenshot).',
+      hybridTip2: 'Use Capture Ctrl+C or Hold in Triage for equipment, crafting bases, and jewels.',
+      hybridTip3: 'Level-Up unlocks and empty-socket rune matches fire automatically with zero AI wait.',
+      emptyGear: 'No stored equipment or bases yet. Click Hold in Triage or use Capture Ctrl+C.',
+      emptyGems: 'No uncut or spare gems tracked yet. Open your Gem Tab and click Scan Tab or Ctrl+C.',
+      emptySocketables: 'No runes or soul cores tracked yet. Open Socketables and click Scan Tab or Ctrl+C.',
+      emptyCurrency: 'No currency or essences tracked yet. Open your Currency Tab and click Scan Tab.',
+      auditEquipNow: 'Equip Now',
+      auditKeepLater: 'Keep',
+      auditCraftBase: 'Craft Base',
+      auditSell: 'Sell',
+      openStashPill: 'Stash',
+    },
     overlay: {
       nextPassive: 'Next Passive',
       noPassive: 'No route set',
@@ -673,7 +819,11 @@ export const COPY: Record<Language, CopyBundle> = {
       copiedJson: 'Snapshot JSON copied',
       exported: '.build file exported',
       equipped: 'Item equipped on character',
-      held: 'Item moved to Holding',
+      held: 'Stored in Smart Stash → Equipment',
+      stashCaptured: 'Saved to Smart Stash',
+      stashScanned: 'Stash tab scanned',
+      stashAudited: 'Smart Stash audit complete',
+      stashConsumed: 'Stock updated (-1)',
       cacheCleared: 'LRU cache cleared',
       treeRefreshed: 'Official PoE 2 skill tree updated',
       gnomeInstalled: 'GNOME extension installed (log out/in once to activate)',

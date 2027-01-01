@@ -235,13 +235,16 @@ export function PassiveNodeIcon({
 
 export {
   GiAllSeeingEye,
+  GiAnvilImpact,
   GiBeveledStar,
   GiBookAura,
   GiBranchArrow,
+  GiCoins,
   GiCompass,
   GiCrestedHelmet,
   GiCrown,
   GiCrystalCluster,
+  GiFireGem,
   GiGamepad,
   GiKeyboard,
   GiRuneStone,

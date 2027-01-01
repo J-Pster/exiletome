@@ -161,12 +161,14 @@ pub enum DataSource {
 /// Controls what passive `Ctrl+C` capture does:
 /// - `Evaluate` (default): evaluates drops/stash items in parallel via AI Triage without overwriting equipped gear
 /// - `Equip`: updates equipped gear slots, charms, jewels, and gems when the user activates "Update Equipment"
+/// - `Stash`: captures gear, gems, runes/socketables, and currency stacks directly into Smart Stash
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum CaptureMode {
     Equip,
     #[default]
     Evaluate,
+    Stash,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

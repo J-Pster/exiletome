@@ -352,14 +352,22 @@ export function OverlayHud() {
           ) : null}
         </div>
 
-        {/* Parallel Pending Status Banner (rendered independently above latestDrop) */}
-        {(evaluatingName || pendingCount > 0) && (
+        {/* Parallel Pending Status Banner OR Live Smart Stash Alert */}
+        {(evaluatingName || pendingCount > 0) ? (
           <div className="ov-status-line">
             {pendingCount > 1
               ? `${t.char.analyzingCount} (${pendingCount})...`
               : `${t.overlay.evaluating} ${status?.pending_triage?.[0]?.name ?? evaluatingName ?? ''}`}
           </div>
-        )}
+        ) : levelAlert?.unlocked_stash_items && levelAlert.unlocked_stash_items.length > 0 ? (
+          <div className="ov-status-line is-ok">
+            {t.nav.stash}: {levelAlert.unlocked_stash_items.slice(0, 2).join(', ')}
+          </div>
+        ) : !latestDrop && (ledger?.smart_stash?.alerts?.length ?? 0) > 0 ? (
+          <div className="ov-status-line is-ok">
+            {t.nav.stash}: {ledger?.smart_stash?.alerts?.[0]?.title}
+          </div>
+        ) : null}
 
         {errorMsg && (
           <div className="ov-error-line" role="alert">
@@ -454,7 +462,13 @@ export function OverlayHud() {
         <footer className="ov-foot">
           <span className={`ov-live-pill ${ctrlCOn ? 'is-on' : ''}`}>
             <span className="ov-dot" aria-hidden="true" />
-            <span>{t.overlay.readyHint}</span>
+            <span>
+              {status?.capture_mode === 'stash'
+                ? t.stash.captureCtrlC
+                : status?.capture_mode === 'equip'
+                  ? t.char.updateGear
+                  : t.overlay.readyHint}
+            </span>
           </span>
           <button
             type="button"

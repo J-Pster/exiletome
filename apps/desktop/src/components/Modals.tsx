@@ -143,6 +143,7 @@ interface PasteModalProps {
   onClose: () => void;
   onCapture: (rawText: string, slotOverride?: string, mode?: CaptureMode) => Promise<void>;
   onEvaluateImage: (imageBase64: string, mimeType: string) => Promise<void>;
+  onScanStashImage?: (imageBase64: string, mimeType: string) => Promise<void>;
 }
 
 export function PasteModal({
@@ -154,6 +155,7 @@ export function PasteModal({
   onClose,
   onCapture,
   onEvaluateImage,
+  onScanStashImage,
 }: PasteModalProps) {
   const t = COPY[lang];
   const [text, setText] = useState('');
@@ -191,19 +193,27 @@ export function PasteModal({
 
   if (!open) return null;
 
+  const canProcessImage = mode !== 'stash' || Boolean(onScanStashImage);
+
   const processImage = async (file: File) => {
-    if (busy || readingImage) return;
+    if (busy || readingImage || !canProcessImage) return;
     if (file.size === 0 || file.size > MAX_SCREENSHOT_BYTES) {
       setError('Image must be smaller than 8 MB.');
       return;
     }
+    const targetMode = mode;
     setError(null);
     setReadingImage(true);
     const sid = sessionRef.current;
     try {
       const dataUrl = await readBlobAsDataUrl(file);
       if (!openRef.current || sessionRef.current !== sid) return;
-      await onEvaluateImage(dataUrl, file.type || 'image/png');
+      if (targetMode === 'stash') {
+        if (!onScanStashImage) return;
+        await onScanStashImage(dataUrl, file.type || 'image/png');
+      } else {
+        await onEvaluateImage(dataUrl, file.type || 'image/png');
+      }
       if (openRef.current && sessionRef.current === sid) onClose();
     } catch (err) {
       if (openRef.current && sessionRef.current === sid) {
@@ -217,9 +227,10 @@ export function PasteModal({
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const imgItem = Array.from(e.clipboardData.items).find((i) => i.type.startsWith('image/'));
     if (imgItem) {
+      e.preventDefault();
+      if (!canProcessImage) return;
       const file = imgItem.getAsFile();
       if (file) {
-        e.preventDefault();
         void processImage(file);
       }
     }
@@ -293,24 +304,35 @@ export function PasteModal({
               >
                 {t.char.modeEval}
               </button>
+              <button
+                type="button"
+                className={mode === 'stash' ? 'is-active' : ''}
+                onClick={() => setMode('stash')}
+              >
+                {t.nav.stash}
+              </button>
             </div>
 
-            <button
-              type="button"
-              className="btn-rpg btn-sm"
-              disabled={busy || readingImage}
-              onClick={() => fileRef.current?.click()}
-            >
-              <ImageUp size={13} strokeWidth={1.75} aria-hidden="true" />
-              <span>{t.paste.uploadImage}</span>
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              style={{ display: 'none' }}
-              onChange={handleFileChange}
-            />
+            {canProcessImage && (
+              <>
+                <button
+                  type="button"
+                  className="btn-rpg btn-sm"
+                  disabled={busy || readingImage}
+                  onClick={() => fileRef.current?.click()}
+                >
+                  <ImageUp size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{mode === 'stash' ? t.stash.uploadScan : t.paste.uploadImage}</span>
+                </button>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  style={{ display: 'none' }}
+                  onChange={handleFileChange}
+                />
+              </>
+            )}
           </div>
 
           <textarea
@@ -357,7 +379,11 @@ export function PasteModal({
               {t.strat.cancel}
             </button>
             <button type="submit" className="btn-rpg btn-gold btn-sm" disabled={busy || readingImage}>
-              {mode === 'evaluate' ? t.paste.submitEval : t.paste.submitEquip}
+              {mode === 'evaluate'
+                ? t.paste.submitEval
+                : mode === 'stash'
+                  ? t.stash.addSave
+                  : t.paste.submitEquip}
             </button>
           </div>
         </form>

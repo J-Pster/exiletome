@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, Check, Layers, RefreshCw, X } from 'lucide-react';
 import {
+  adjustStashQuantity,
   captureClipboardItem,
   choosePassiveOption,
   deleteHeldDrop,
@@ -16,6 +17,7 @@ import {
   removeEquippedItem,
   removeSocketedJewel,
   scanScreenNow,
+  scanStashImageBase64,
   setCaptureMode,
   subscribeLiveEvents,
   updateAiConfig,
@@ -194,6 +196,7 @@ export function SecondScreenHud() {
   const gems = snapshot?.captured_gems ?? [];
   const drops = ledger?.triage_items ?? [];
   const heldDrops = ledger?.held_items ?? [];
+  const stashAlerts = ledger?.smart_stash?.alerts ?? [];
   const pendingItems = status?.pending_triage ?? [];
   const updateGearMode = status?.capture_mode === 'equip';
 
@@ -404,6 +407,11 @@ export function SecondScreenHud() {
           ledgerSeqRef.current += 1;
           setLedger(res.ledger);
         }
+      } else if ((res.kind === 'stash_gear' || res.kind === 'stash_stack') && res.ledger) {
+        if (ledgerSeqRef.current === lSeq) {
+          ledgerSeqRef.current += 1;
+          setLedger(res.ledger);
+        }
       } else {
         const snap = await fetchSnapshot();
         if (snapSeqRef.current === snSeq) {
@@ -434,6 +442,22 @@ export function SecondScreenHud() {
       throw err;
     } finally {
       setEvaluatingLabel(null);
+      setBusy(false);
+    }
+  };
+
+  const handleScanStashImage = async (b64: string, mime: string) => {
+    setBusy(true);
+    const reqSeq = ++ledgerSeqRef.current;
+    try {
+      const res = await scanStashImageBase64(b64, mime, 'auto');
+      if (ledgerSeqRef.current === reqSeq) {
+        setLedger(res.ledger);
+      }
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+      throw err;
+    } finally {
       setBusy(false);
     }
   };
@@ -702,7 +726,7 @@ export function SecondScreenHud() {
                 className={triageTab === 'held' ? 'is-active' : ''}
                 onClick={() => setTriageTab('held')}
               >
-                {t.char.tabHeld} ({heldDrops.length})
+                {t.nav.stash} ({heldDrops.length + stashAlerts.length})
               </button>
             </div>
           </div>
@@ -720,15 +744,45 @@ export function SecondScreenHud() {
               onHighlightSlot={handleHighlightSlot}
             />
           ) : (
-            <TriagePanel
-              lang={lang}
-              drops={heldDrops}
-              isHeldList
-              busy={busy}
-              onEquipDrop={(id) => void handleEquipHeld(id)}
-              onDeleteDrop={(id) => void handleDeleteHeld(id)}
-              onHighlightSlot={handleHighlightSlot}
-            />
+            <div className="ss-stash-stack">
+              {stashAlerts.length > 0 && (
+                <div className="ss-stash-alerts">
+                  {stashAlerts.slice(0, 2).map((al) => (
+                    <div key={al.id} className="ss-stash-alert-mini">
+                      <span className="ss-stash-alert-title">{al.title}</span>
+                      {al.action_kind === 'consume_stack' && al.item_id && (
+                        <button
+                          type="button"
+                          className="btn-rpg btn-xs"
+                          disabled={busy}
+                          onClick={() => {
+                            const reqSeq = ++ledgerSeqRef.current;
+                            void adjustStashQuantity(al.item_id!, -1)
+                              .then((res) => {
+                                if (ledgerSeqRef.current === reqSeq) {
+                                  setLedger(res.ledger);
+                                }
+                              })
+                              .catch((err) => showError(err instanceof Error ? err.message : String(err)));
+                          }}
+                        >
+                          {t.stash.useOne}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              <TriagePanel
+                lang={lang}
+                drops={heldDrops}
+                isHeldList
+                busy={busy}
+                onEquipDrop={(id) => void handleEquipHeld(id)}
+                onDeleteDrop={(id) => void handleDeleteHeld(id)}
+                onHighlightSlot={handleHighlightSlot}
+              />
+            </div>
           )}
         </section>
       </main>
@@ -742,6 +796,7 @@ export function SecondScreenHud() {
         onClose={() => setPasteOpen(false)}
         onCapture={handleCaptureClipboard}
         onEvaluateImage={handleEvaluateImage}
+        onScanStashImage={handleScanStashImage}
       />
 
       {errorMsg && (

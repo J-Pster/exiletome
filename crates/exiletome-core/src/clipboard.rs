@@ -33,6 +33,21 @@ fn is_cannot_use_warning(line: &str) -> bool {
         || lower.starts_with("voce nao pode usar este item")
 }
 
+fn is_stack_size_line(line: &str) -> bool {
+    let Some((label, _)) = line.split_once(':') else {
+        return false;
+    };
+    let normalized: String = label
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    matches!(
+        normalized.as_str(),
+        "stack size" | "tamanho da pilha" | "pilha"
+    )
+}
+
 fn split_poe_sections(raw: &str) -> (bool, Vec<Vec<&str>>) {
     let mut saw_separator = false;
     let mut sections: Vec<Vec<&str>> = Vec::new();
@@ -190,16 +205,39 @@ fn is_gem_class(item_class: &str, name: &str, rarity: &ItemRarity) -> bool {
         || lower_name.contains("uncut spirit gem")
         || lower_name.contains("gema bruta")
         || lower_name.contains("gema de reforço bruta")
+        || lower_name.contains("gema espiritual bruta")
+}
+
+fn has_whole_word(text: &str, words: &[&str]) -> bool {
+    text.split(|c: char| !c.is_alphabetic())
+        .any(|w| words.contains(&w))
 }
 
 fn infer_gem_kind(item_class: &str, name: &str) -> &'static str {
     let cls = item_class.to_lowercase();
     let lower_name = name.to_lowercase();
-    if cls.contains("uncut") || lower_name.contains("uncut") || lower_name.contains("bruta") {
+    let is_uncut = cls.contains("uncut")
+        || lower_name.contains("uncut")
+        || cls.contains("não lapidada")
+        || cls.contains("nao lapidada")
+        || lower_name.contains("não lapidada")
+        || lower_name.contains("nao lapidada")
+        || has_whole_word(&cls, &["bruta", "brutas"])
+        || has_whole_word(&lower_name, &["bruta", "brutas"]);
+    if is_uncut {
         "uncut"
-    } else if cls.contains("support") || cls.contains("reforço") || cls.contains("reforco") {
+    } else if cls.contains("support")
+        || cls.contains("suporte")
+        || cls.contains("reforço")
+        || cls.contains("reforco")
+    {
         "support"
-    } else if cls.contains("spirit") || cls.contains("espírito") || cls.contains("espirito") {
+    } else if cls.contains("spirit")
+        || cls.contains("espírito")
+        || cls.contains("espirito")
+        || cls.contains("espiritual")
+        || cls.contains("espirituais")
+    {
         "spirit"
     } else if cls.contains("skill") || cls.contains("habilidade") || cls.contains("gema") {
         "active"
@@ -481,7 +519,7 @@ pub fn parse_poe2_clipboard_item(
                 is_base_stat_section = true;
             }
         }
-        if is_base_stat_section {
+        if is_base_stat_section && !matches!(rarity, ItemRarity::Currency | ItemRarity::Gem) {
             continue;
         }
 
@@ -489,6 +527,9 @@ pub fn parse_poe2_clipboard_item(
         for l in sec {
             // Skip PoE 2 Ctrl+Alt+C metadata headers like `{ Prefix Modifier "..." }`
             if l.starts_with('{') && l.ends_with('}') {
+                continue;
+            }
+            if is_stack_size_line(l) {
                 continue;
             }
             if l.ends_with("(implicit)") || l.ends_with("(implícito)") {
@@ -574,7 +615,7 @@ pub fn parse_poe2_clipboard_gem(raw: &str) -> Result<CapturedGem, ClipboardParse
         // First body section on PoE 2 gems usually contains comma-separated tags + Level + Cost + Cast Time
         let mut is_meta_sec = false;
         for (line_idx, l) in sec.iter().enumerate() {
-            if is_cannot_use_warning(l) {
+            if is_cannot_use_warning(l) || is_stack_size_line(l) {
                 continue;
             }
             if l.starts_with("Level:") || l.starts_with("Nível:") {

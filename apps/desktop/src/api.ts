@@ -19,6 +19,7 @@ import {
   PassiveFrontierResponse,
   RuntimeStatus,
   SkillTreeStatus,
+  StashDrawer,
 } from './types';
 
 export const LOCAL_API_BASE = 'http://127.0.0.1:48721';
@@ -123,9 +124,11 @@ export async function captureClipboardItem(
   rawText: string,
   slotOverride?: string,
   mode?: CaptureMode,
+  stashTag?: string,
 ): Promise<{
-  kind: 'equipment' | 'gem' | 'evaluated';
+  kind: 'equipment' | 'gem' | 'evaluated' | 'stash_gear' | 'stash_stack';
   slot?: string;
+  name?: string;
   item?: EquippedItem;
   gem?: CapturedGem;
   evaluation?: EvaluatedDrop;
@@ -137,6 +140,7 @@ export async function captureClipboardItem(
       raw_text: rawText,
       slot_override: slotOverride || null,
       mode: mode || null,
+      stash_tag: stashTag || null,
     }),
   });
 }
@@ -211,6 +215,90 @@ export async function equipHeldDrop(
 export async function deleteHeldDrop(evalId: string): Promise<CharacterLedger> {
   return apiJson<CharacterLedger>(`/api/ledger/held/${encodeURIComponent(evalId)}`, {
     method: 'DELETE',
+  });
+}
+
+export async function tagHeldDrop(
+  evalId: string,
+  stashTag: string | null,
+): Promise<CharacterLedger> {
+  return apiJson<CharacterLedger>(`/api/ledger/held/${encodeURIComponent(evalId)}/tag`, {
+    method: 'POST',
+    body: JSON.stringify({ stash_tag: stashTag }),
+  });
+}
+
+/* ==================== Hybrid Smart Stash API ==================== */
+
+export interface StashScanResult {
+  detected_tab: string;
+  items_count: number;
+  summary: string;
+  ledger: CharacterLedger;
+}
+
+export async function scanStashTabNow(drawerHint?: string): Promise<StashScanResult> {
+  if (isTauriRuntime()) {
+    return invoke<StashScanResult>('scan_stash_tab_now', {
+      drawerHint: drawerHint || null,
+    });
+  }
+  throw new Error('Passive Stash Tab Scan requires the ExileTome Desktop app.');
+}
+
+export async function scanStashImageBase64(
+  imageBase64: string,
+  mimeType: string,
+  drawerHint?: string,
+): Promise<StashScanResult> {
+  return apiJson<StashScanResult>('/api/stash/scan-image', {
+    method: 'POST',
+    body: JSON.stringify({
+      image_base64: imageBase64,
+      mime_type: mimeType,
+      drawer_hint: drawerHint || null,
+    }),
+  });
+}
+
+export async function upsertStashItem(payload: {
+  drawer: StashDrawer;
+  name: string;
+  canonical_en?: string;
+  kind?: string;
+  quantity: number;
+  level?: number | null;
+  effect?: string;
+  stash_tag?: string | null;
+}): Promise<CharacterLedger> {
+  return apiJson<CharacterLedger>('/api/stash/item', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adjustStashQuantity(
+  itemId: string,
+  delta: number,
+): Promise<{ quantity: number; ledger: CharacterLedger }> {
+  return apiJson(`/api/stash/item/${encodeURIComponent(itemId)}/quantity`, {
+    method: 'POST',
+    body: JSON.stringify({ delta }),
+  });
+}
+
+export async function deleteStashItem(itemId: string): Promise<CharacterLedger> {
+  return apiJson<CharacterLedger>(`/api/stash/item/${encodeURIComponent(itemId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function runStashAudit(
+  focus: 'all' | 'gear' | 'gems' = 'all',
+): Promise<{ summary: string; updated_gear: number; ledger: CharacterLedger }> {
+  return apiJson('/api/stash/audit', {
+    method: 'POST',
+    body: JSON.stringify({ focus }),
   });
 }
 

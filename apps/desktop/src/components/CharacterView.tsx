@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Camera, Check, ClipboardPaste, RefreshCw, X } from 'lucide-react';
+import { Archive, Camera, Check, ClipboardPaste, RefreshCw, X } from 'lucide-react';
 import { COPY } from '../i18n';
 import {
   CaptureMode,
@@ -15,7 +15,7 @@ import { PaperdollAltar } from './PaperdollAltar';
 import { ElementIcon, GemOrb, gemColorClass } from './RpgIcons';
 import { TriagePanel } from './TriagePanel';
 
-type DrawerTab = 'triage' | 'held' | 'gems';
+type DrawerTab = 'triage' | 'gems';
 
 interface CharacterViewProps {
   lang: Language;
@@ -27,14 +27,13 @@ interface CharacterViewProps {
   onChangeCaptureMode: (mode: CaptureMode) => void;
   onScanScreen: () => void;
   onOpenPaste: (slot?: string) => void;
+  onOpenStash: () => void;
   onRemoveItem: (slot: GearSlot) => void;
   onRemoveJewel: (socketId: string) => void;
   onRemoveGem: (gemId: string) => void;
   onEquipTriage: (evalId: string) => void;
   onHoldTriage: (evalId: string) => void;
   onDeleteTriage: (evalId: string) => void;
-  onEquipHeld: (evalId: string) => void;
-  onDeleteHeld: (evalId: string) => void;
 }
 
 /**
@@ -53,14 +52,13 @@ export function CharacterView({
   onChangeCaptureMode,
   onScanScreen,
   onOpenPaste,
+  onOpenStash,
   onRemoveItem,
   onRemoveJewel,
   onRemoveGem,
   onEquipTriage,
   onHoldTriage,
   onDeleteTriage,
-  onEquipHeld,
-  onDeleteHeld,
 }: CharacterViewProps) {
   const t = COPY[lang];
   const [weaponSet, setWeaponSet] = useState<1 | 2>(1);
@@ -78,7 +76,8 @@ export function CharacterView({
     [snapshot.equipped_items, socketedJewels],
   );
   const drops = ledger?.triage_items ?? [];
-  const heldDrops = ledger?.held_items ?? [];
+  const stashTotal = (ledger?.held_items?.length ?? 0) + (ledger?.smart_stash?.items?.length ?? 0);
+  const stashAlertCount = ledger?.smart_stash?.alerts?.length ?? 0;
   const pendingItems = status?.pending_triage ?? [];
   const gems = snapshot.captured_gems ?? [];
   const char = snapshot.character;
@@ -315,12 +314,12 @@ export function CharacterView({
             selectedSlot={inspectedSlot}
             selectedJewelSocket={inspectedJewelSocket}
             highlightedSlot={
-              (drawerTab === 'triage' || drawerTab === 'held') && !inspectedSlot && !inspectedJewelSocket
+              drawerTab === 'triage' && !inspectedSlot && !inspectedJewelSocket
                 ? highlightTarget.slot
                 : null
             }
             highlightedScore={
-              (drawerTab === 'triage' || drawerTab === 'held') && !inspectedSlot && !inspectedJewelSocket
+              drawerTab === 'triage' && !inspectedSlot && !inspectedJewelSocket
                 ? highlightTarget.score
                 : null
             }
@@ -375,22 +374,21 @@ export function CharacterView({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={drawerTab === 'held'}
-                  className={`drawer-tab ${drawerTab === 'held' ? 'is-active' : ''}`}
-                  onClick={() => setDrawerTab('held')}
-                >
-                  <span>{t.char.tabHeld}</span>
-                  {heldDrops.length > 0 && <span className="tab-badge">{heldDrops.length}</span>}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
                   aria-selected={drawerTab === 'gems'}
                   className={`drawer-tab ${drawerTab === 'gems' ? 'is-active' : ''}`}
                   onClick={() => setDrawerTab('gems')}
                 >
                   <span>{t.char.tabGems}</span>
                   {gems.length > 0 && <span className="tab-badge">{gems.length}</span>}
+                </button>
+                <button
+                  type="button"
+                  className={`drawer-stash-jump ${stashAlertCount > 0 ? 'has-alert' : ''}`}
+                  onClick={onOpenStash}
+                >
+                  <Archive size={12} strokeWidth={2} aria-hidden="true" />
+                  <span>{t.stash.openStashPill}</span>
+                  {stashTotal > 0 && <span className="tab-badge">{stashTotal}</span>}
                 </button>
               </div>
 
@@ -405,18 +403,6 @@ export function CharacterView({
                     onEquipDrop={onEquipTriage}
                     onHoldDrop={onHoldTriage}
                     onDeleteDrop={onDeleteTriage}
-                    onHighlightSlot={handleHighlightSlot}
-                  />
-                )}
-
-                {drawerTab === 'held' && (
-                  <TriagePanel
-                    lang={lang}
-                    drops={heldDrops}
-                    isHeldList
-                    busy={busy}
-                    onEquipDrop={onEquipHeld}
-                    onDeleteDrop={onDeleteHeld}
                     onHighlightSlot={handleHighlightSlot}
                   />
                 )}

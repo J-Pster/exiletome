@@ -38,8 +38,15 @@ export type DataSource =
   | 'BuildPlanner'
   | 'Unknown';
 
-export type CaptureMode = 'equip' | 'evaluate';
+export type CaptureMode = 'equip' | 'evaluate' | 'stash';
 export type OverlayMode = 'overlay' | 'dock';
+export type StashDrawer = 'gear' | 'gems' | 'socketables' | 'currency';
+export type StashAuditAction = 'equip_now' | 'keep_later' | 'craft_base' | 'sell_disenchant';
+export type StashAlertKind =
+  | 'level_unlocked'
+  | 'empty_socket_rune'
+  | 'ready_upgrade'
+  | 'uncut_gem_ready';
 
 export type AiProviderKind =
   | 'antigravity_cli'
@@ -372,6 +379,44 @@ export interface EvaluatedDrop {
   evaluated_by: string;
   evaluated_at: string;
   from_cache?: boolean;
+  stash_tag?: string | null;
+  required_level?: number | null;
+  audit_action?: StashAuditAction | null;
+  audit_note?: string | null;
+}
+
+export interface StashStackItem {
+  id: string;
+  drawer: StashDrawer;
+  name: string;
+  canonical_en: string;
+  kind: string;
+  quantity: number;
+  level: number | null;
+  effect: string;
+  mods: string[];
+  stash_tag?: string | null;
+  source: DataSource;
+  updated_at: string;
+}
+
+export interface StashActionableAlert {
+  id: string;
+  kind: StashAlertKind;
+  title: string;
+  detail: string;
+  target_slot?: string | null;
+  item_id?: string | null;
+  action_kind: 'equip_held' | 'consume_stack' | 'open_gems' | 'open_gear' | string;
+}
+
+export interface SmartStash {
+  items: StashStackItem[];
+  alerts: StashActionableAlert[];
+  last_audit_summary?: string | null;
+  last_audit_at?: string | null;
+  last_scanned_at?: string | null;
+  last_level_jump?: [number, number] | null;
 }
 
 export interface CharacterLedger {
@@ -387,6 +432,7 @@ export interface CharacterLedger {
   decisions: LedgerDecision[];
   triage_items: EvaluatedDrop[];
   held_items?: EvaluatedDrop[];
+  smart_stash?: SmartStash;
   chat_history: ChatTurn[];
   updated_at: string;
 }
@@ -397,4 +443,5 @@ export interface LevelUpAlertPayload {
   next_passive_pt: string | null;
   next_passive_en: string | null;
   reason: string | null;
+  unlocked_stash_items?: string[];
 }

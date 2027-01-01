@@ -505,6 +505,38 @@ async fn scan_screen_now(state: State<'_, DesktopState>) -> Result<EvaluatedDrop
 }
 
 #[tauri::command]
+async fn scan_stash_tab_now(
+    drawer_hint: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<serde_json::Value, String> {
+    if state
+        .scan_in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("A screen scan is already in progress.".to_string());
+    }
+    let _scan_guard = ScanInFlightGuard(Arc::clone(&state.scan_in_flight));
+    // Give the player a short beat only if invoked directly while window might be minimizing;
+    // capture_passive_screen_png is 100% read-only.
+    let png = capture_passive_screen_png().await?;
+    let res = state
+        .core
+        .scan_stash_tab_image(png.path(), drawer_hint.as_deref())
+        .await;
+    drop(png);
+    match res {
+        Ok((detected_tab, items_count, summary, ledger)) => Ok(serde_json::json!({
+            "detected_tab": detected_tab,
+            "items_count": items_count,
+            "summary": summary,
+            "ledger": ledger,
+        })),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[tauri::command]
 async fn sync_client_log_now(
     state: State<'_, DesktopState>,
 ) -> Result<LiveCharacterSnapshot, String> {
@@ -553,16 +585,27 @@ fn spawn_core_event_bridge(app: AppHandle, core: Arc<CoreState>) {
                     let _ = app.emit("exiletome://drop-evaluated", &eval);
                 }
                 Ok(CoreEvent::LevelUpAlert(alert)) => {
-                    if let Some(ref next_pt) = alert.next_passive_pt {
+                    let has_passive = alert.next_passive_pt.is_some();
+                    let has_stash_unlocks = !alert.unlocked_stash_items.is_empty();
+                    if has_passive || has_stash_unlocks {
                         let title = match alert.level {
+                            Some(lvl) if has_stash_unlocks => {
+                                format!("Level {lvl} — Stash Unlocked!")
+                            }
                             Some(lvl) => format!("Level {lvl} — Next Passive"),
                             None => "New Passive Point!".to_string(),
                         };
-                        let body = match alert.reason {
-                            Some(ref r) => format!("{next_pt} — {r}"),
-                            None => next_pt.clone(),
-                        };
-                        send_os_notification(&title, &body);
+                        let mut parts: Vec<String> = Vec::new();
+                        if has_stash_unlocks {
+                            parts.push(format!("Baú: {}", alert.unlocked_stash_items.join(", ")));
+                        }
+                        if let Some(ref next_pt) = alert.next_passive_pt {
+                            match alert.reason {
+                                Some(ref r) => parts.push(format!("{next_pt} — {r}")),
+                                None => parts.push(next_pt.clone()),
+                            }
+                        }
+                        send_os_notification(&title, &parts.join(" · "));
                     }
                     let _ = app.emit("exiletome://level-up-alert", &alert);
                 }
@@ -701,6 +744,15 @@ fn spawn_clipboard_watcher(
             };
             let mode = *core.capture_mode.read().await;
 
+            if mode == CaptureMode::Stash {
+                let (kind, name, _ledger) = core.capture_parsed_into_stash(parsed, None).await;
+                let _ = app.emit(
+                    "exiletome://clipboard-captured",
+                    serde_json::json!({ "slot": "Stash", "kind": kind, "name": name }),
+                );
+                continue;
+            }
+
             if mode == CaptureMode::Evaluate {
                 let stash_item = match parsed {
                     ParsedClipboardEntry::Equipment(eq) => CapturedStashItem::from_equipped(
@@ -768,6 +820,7 @@ fn spawn_clipboard_watcher(
                     };
 
                     let _ = core.persist_and_emit_snapshot().await;
+                    let _ = core.refresh_stash_alerts().await;
                     let _ = app.emit(
                         "exiletome://clipboard-captured",
                         serde_json::json!({ "slot": slot_key, "name": item_name }),
@@ -780,6 +833,7 @@ fn spawn_clipboard_watcher(
                         CoreState::upsert_captured_gem(&mut snap, gem);
                     }
                     let _ = core.persist_and_emit_snapshot().await;
+                    let _ = core.refresh_stash_alerts().await;
                     let _ = app.emit(
                         "exiletome://clipboard-captured",
                         serde_json::json!({ "slot": "Gem", "name": gem_name }),
@@ -1172,6 +1226,7 @@ pub fn run() {
             open_second_screen_window,
             close_second_screen_window,
             scan_screen_now,
+            scan_stash_tab_now,
             sync_client_log_now,
             copy_text_to_clipboard,
         ])

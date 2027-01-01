@@ -5,6 +5,10 @@ use crate::ledger::{
 };
 use crate::models::{CapturedStashItem, DataSource, GearSlot, ItemRarity, LiveCharacterSnapshot};
 use crate::skilltree::SkillTreeGraph;
+use crate::stash::{
+    canonicalize_stash_stack_fields, parse_required_level, StashAuditAction, StashDrawer,
+    StashStackItem,
+};
 use crate::store::{load_json_or_default, save_json_atomic, PrivateTempDir, PrivateTempImage};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -28,6 +32,8 @@ const MAX_VISION_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 pub enum AiCallTier {
     /// Fast low-effort pass for real-time Drop Triage (`<=30s`) and Passive Frontier ranking.
     FastTriage,
+    /// High-output fast pass for full-tab Vision Stash scans (20-40+ stacks).
+    VisionBatch,
     /// Deeper strategic reasoning for full Build Setup & Coaching chat.
     Strategist,
 }
@@ -339,7 +345,7 @@ impl AiConfig {
     }
 
     pub fn effective_model_for_tier(&self, tier: AiCallTier) -> String {
-        if tier == AiCallTier::FastTriage {
+        if matches!(tier, AiCallTier::FastTriage | AiCallTier::VisionBatch) {
             let tm = self.triage_model.trim();
             if !tm.is_empty() {
                 return tm.to_string();
@@ -1041,7 +1047,9 @@ async fn run_antigravity_cli(
         .ok_or_else(|| AiError::CliNotFound {
             binary: "agy".to_string(),
         })?;
-    let model = if tier == AiCallTier::FastTriage && !config.triage_model.trim().is_empty() {
+    let model = if matches!(tier, AiCallTier::FastTriage | AiCallTier::VisionBatch)
+        && !config.triage_model.trim().is_empty()
+    {
         config.triage_model.trim()
     } else {
         config.model.trim()
@@ -1051,7 +1059,7 @@ async fn run_antigravity_cli(
         None => check_agy_shared_server_running(&exe).await,
     };
     let effort = match tier {
-        AiCallTier::FastTriage => Some("low"),
+        AiCallTier::FastTriage | AiCallTier::VisionBatch => Some("low"),
         AiCallTier::Strategist => Some("medium"),
     };
     let res = run_antigravity_cli_with_opts(
@@ -1199,7 +1207,9 @@ async fn run_claude_cli(
         .ok_or_else(|| AiError::CliNotFound {
             binary: "claude".to_string(),
         })?;
-    let model = if tier == AiCallTier::FastTriage && !config.triage_model.trim().is_empty() {
+    let model = if matches!(tier, AiCallTier::FastTriage | AiCallTier::VisionBatch)
+        && !config.triage_model.trim().is_empty()
+    {
         config.triage_model.trim()
     } else {
         config.model.trim()
@@ -1299,7 +1309,9 @@ async fn run_codex_cli(
         .ok_or_else(|| AiError::CliNotFound {
             binary: "codex".to_string(),
         })?;
-    let model = if tier == AiCallTier::FastTriage && !config.triage_model.trim().is_empty() {
+    let model = if matches!(tier, AiCallTier::FastTriage | AiCallTier::VisionBatch)
+        && !config.triage_model.trim().is_empty()
+    {
         config.triage_model.trim()
     } else {
         config.model.trim()
@@ -1415,6 +1427,15 @@ async fn run_gemini_api(
         })
 }
 
+pub(crate) fn anthropic_max_tokens(tier: AiCallTier, has_image: bool) -> u32 {
+    match tier {
+        AiCallTier::VisionBatch => 4096,
+        AiCallTier::FastTriage if has_image => 2048,
+        AiCallTier::FastTriage => 900,
+        AiCallTier::Strategist => 2048,
+    }
+}
+
 async fn run_anthropic_api(
     config: &AiConfig,
     system_prompt: &str,
@@ -1430,11 +1451,7 @@ async fn run_anthropic_api(
         });
     }
     let model = config.effective_model_for_tier(tier);
-    let max_tokens = if tier == AiCallTier::FastTriage {
-        900
-    } else {
-        2048
-    };
+    let max_tokens = anthropic_max_tokens(tier, image_path.is_some());
     let mut content = vec![serde_json::json!({ "type": "text", "text": user_prompt })];
     if let Some(img) = image_path {
         let (bytes, mime) = validate_vision_image(img)?;
@@ -2038,6 +2055,13 @@ Return ONLY valid JSON:
         evaluated_by: config.provider.display_name().to_string(),
         evaluated_at: Utc::now(),
         from_cache: false,
+        stash_tag: None,
+        required_level: parse_required_level(
+            &candidate.requirements,
+            candidate.raw_text.as_deref(),
+        ),
+        audit_action: None,
+        audit_note: None,
     };
 
     Ok((eval, payload.ledger_patch))
@@ -2200,5 +2224,299 @@ If no PoE 2 tooltip is visible in the screenshot, set `item_detected: false`, `v
         evaluated_by: format!("{} (Vision)", config.provider.display_name()),
         evaluated_at: Utc::now(),
         from_cache: false,
+        stash_tag: None,
+        required_level: None,
+        audit_action: None,
+        audit_note: None,
     })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct StashVisionItemPayload {
+    #[serde(default)]
+    drawer: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    canonical_en: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    quantity: u32,
+    #[serde(default)]
+    level: Option<u32>,
+    #[serde(default)]
+    effect: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct StashVisionAiPayload {
+    #[serde(default)]
+    tab_detected: bool,
+    #[serde(default)]
+    detected_tab: String,
+    #[serde(default)]
+    replace_drawer: bool,
+    #[serde(default)]
+    items: Vec<StashVisionItemPayload>,
+    #[serde(default)]
+    summary: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct StashVisionScanResult {
+    pub detected_tab: String,
+    pub replace_drawer: Option<StashDrawer>,
+    pub items: Vec<StashStackItem>,
+    pub summary: String,
+}
+
+fn parse_stash_drawer_str(raw: &str) -> Option<StashDrawer> {
+    match raw.trim().to_lowercase().as_str() {
+        "currency" | "moedas" | "craft" | "essence" | "essences" | "ritual" => {
+            Some(StashDrawer::Currency)
+        }
+        "socketables" | "socketable" | "runes" | "rune" | "encaixaveis" | "encaixáveis" => {
+            Some(StashDrawer::Socketables)
+        }
+        "gems" | "gem" | "gemas" => Some(StashDrawer::Gems),
+        "gear" | "equipment" | "equipamentos" => Some(StashDrawer::Gear),
+        _ => None,
+    }
+}
+
+/// 1-Click Hybrid Stash Tab Vision Scan:
+/// Reads an open PoE 2 Currency, Socketable/Rune, Essence, or Gem Stash Tab screenshot
+/// in a single multimodal AI call and returns canonicalized `StashStackItem` counts.
+pub async fn run_ai_stash_tab_scan(
+    config: &AiConfig,
+    image_path: &Path,
+    drawer_hint: Option<&str>,
+) -> Result<StashVisionScanResult, AiError> {
+    let lang_rule = if config.response_language == "pt-BR" {
+        "Write `summary` and `effect` descriptions in concise Brazilian Portuguese (pt-BR), and keep `canonical_en` in exact English PoE 2 item names."
+    } else {
+        "Write `summary`, `name`, `canonical_en`, and `effect` in concise English using exact PoE 2 item names."
+    };
+
+    let hint_text = drawer_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "auto")
+        .unwrap_or("auto-detect");
+
+    let system_prompt = format!(
+        r#"You are ExileTome's Path of Exile 2 Stash Tab Vision Reader. {lang_rule}
+Inspect the screenshot of the player's open PoE 2 stash tab (Currency tab, Socketables/Runes tab, Essence tab, Ritual tab, or Gem tab) and extract every visible NON-ZERO item stack accurately.
+Skip empty/dimmed slots with quantity 0.
+For Uncut Gems, ALWAYS read the visible gem level number (e.g. Uncut Skill Gem level 8, Uncut Support Gem level 2, Uncut Spirit Gem level 7) and count how many of each level are visible.
+For Currency Orbs, Essences, Omens, Runes, and Soul Cores, read the exact stack number badge shown on each slot icon.
+
+Return ONLY valid JSON:
+{{
+  "tab_detected": true,
+  "detected_tab": "currency" | "socketables" | "gems" | "mixed",
+  "replace_drawer": true,
+  "items": [
+    {{
+      "drawer": "currency" | "socketables" | "gems",
+      "name": "Item name (localized or English)",
+      "canonical_en": "Exact English PoE 2 name (e.g. Exalted Orb, Storm Rune, Uncut Skill Gem)",
+      "kind": "currency" | "essence" | "omen" | "rune" | "soul_core" | "catalyst" | "uncut_skill" | "uncut_support" | "uncut_spirit" | "cut_gem",
+      "quantity": 3,
+      "level": null,
+      "effect": "Short 4-8 word effect"
+    }}
+  ],
+  "summary": "1 concise sentence summarizing what was read."
+}}
+Set `replace_drawer: true` ONLY when the full specialty tab (e.g. entire Currency or Socketables tab) is clearly visible; set `false` for partial/mixed tabs. If no PoE 2 stash tab is visible, set `tab_detected: false`."#
+    );
+
+    let user_prompt = serde_json::json!({
+        "drawer_hint": hint_text,
+        "task": "Extract every visible non-zero item stack from this Path of Exile 2 stash tab screenshot."
+    })
+    .to_string();
+
+    let raw = run_ai_raw(
+        config,
+        &system_prompt,
+        &user_prompt,
+        Some(image_path),
+        AI_TRIAGE_TIMEOUT_SECS + 15,
+        AiCallTier::VisionBatch,
+    )
+    .await?;
+    let val = extract_json_object(&raw)?;
+    let parsed: StashVisionAiPayload = serde_json::from_value(val)
+        .map_err(|e| AiError::InvalidResponse(format!("Stash Vision scan JSON mismatch: {e}")))?;
+
+    if !parsed.tab_detected || parsed.items.is_empty() {
+        return Err(AiError::InvalidResponse(
+            if parsed.summary.trim().is_empty() {
+                "No visible PoE 2 stash items detected in screenshot.".to_string()
+            } else {
+                parsed.summary
+            },
+        ));
+    }
+
+    let now = Utc::now();
+    let mut items: Vec<StashStackItem> = Vec::new();
+    let tab_drawer = parse_stash_drawer_str(&parsed.detected_tab);
+
+    for raw_item in parsed.items {
+        if raw_item.quantity == 0 {
+            continue;
+        }
+        let name = raw_item.name.trim().to_string();
+        let canonical_raw = if raw_item.canonical_en.trim().is_empty() {
+            name.clone()
+        } else {
+            raw_item.canonical_en.trim().to_string()
+        };
+        if name.is_empty() && canonical_raw.is_empty() {
+            continue;
+        }
+        let display_name = if name.is_empty() {
+            canonical_raw.clone()
+        } else {
+            name
+        };
+
+        let drawer = parse_stash_drawer_str(&raw_item.drawer)
+            .or(tab_drawer)
+            .unwrap_or(StashDrawer::Currency);
+        if drawer == StashDrawer::Gear {
+            // Equipment with hidden affixes should enter via Ctrl+C; skip ambiguous bare icons
+            continue;
+        }
+
+        let spec = canonicalize_stash_stack_fields(
+            drawer,
+            &display_name,
+            Some(&canonical_raw),
+            Some(&raw_item.kind),
+            raw_item.level,
+            Some(&raw_item.effect),
+            &config.response_language,
+        );
+        if spec.drawer == StashDrawer::Gear {
+            continue;
+        }
+
+        items.push(StashStackItem {
+            id: spec.id,
+            drawer: spec.drawer,
+            name: spec.name,
+            canonical_en: spec.canonical_en,
+            kind: spec.kind,
+            quantity: raw_item.quantity.clamp(1, 999_999),
+            level: spec.level,
+            effect: spec.effect,
+            mods: Vec::new(),
+            stash_tag: None,
+            source: DataSource::ScreenVision,
+            updated_at: now,
+        });
+    }
+
+    if items.is_empty() {
+        return Err(AiError::InvalidResponse(
+            "No stackable stash items (currency, runes, or gems) detected in screenshot."
+                .to_string(),
+        ));
+    }
+
+    let replace_drawer = if parsed.replace_drawer {
+        match tab_drawer {
+            Some(d) if d != StashDrawer::Gear => Some(d),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    Ok(StashVisionScanResult {
+        detected_tab: if parsed.detected_tab.trim().is_empty() {
+            "mixed".to_string()
+        } else {
+            parsed.detected_tab.trim().to_lowercase()
+        },
+        replace_drawer,
+        items,
+        summary: parsed.summary,
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StashGearAuditItem {
+    pub id: String,
+    pub action: StashAuditAction,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StashAuditResult {
+    pub summary: String,
+    #[serde(default)]
+    pub gear_verdicts: Vec<StashGearAuditItem>,
+}
+
+/// Audits the player's entire Smart Stash against their live character, equipped gear,
+/// resistance holes, gems, and passive tree:
+/// - Flags stored equipment as `equip_now` | `keep_later` | `craft_base` | `sell_disenchant`
+/// - Gives a crisp action plan using ONLY orbs, runes, and uncut gems the player already owns!
+pub async fn run_ai_stash_audit(
+    config: &AiConfig,
+    snapshot: &LiveCharacterSnapshot,
+    ledger: &CharacterLedger,
+    tree: &SkillTreeGraph,
+    focus: Option<&str>,
+) -> Result<StashAuditResult, AiError> {
+    let lang_rule = if config.response_language == "pt-BR" {
+        "Write `summary` and every item `note` in concise, actionable Brazilian Portuguese (pt-BR)."
+    } else {
+        "Write `summary` and every item `note` in concise, actionable English."
+    };
+
+    let focus_mode = focus.unwrap_or("all");
+    let system_prompt = format!(
+        r#"You are ExileTome's PoE 2 Quartermaster & Build Auditor. {lang_rule}
+Audit the player's `smart_stash` (stored equipment/bases, uncut gems, runes/socketables, and currency orbs) against their live character, equipped gear, resistance/life gaps, and build strategy.
+ONLY recommend actions using items, runes, uncut gems, and crafting orbs actually present in `smart_stash`!
+
+Return ONLY valid JSON:
+{{
+  "summary": "Short Markdown bullets (max 5 bullets): 1) Free immediate upgrades using owned runes/gear, 2) Best Uncut Gem to cut/upgrade now (if any), 3) Exact craft move using owned orbs (if worthwhile), 4) What can safely be sold/disenchanted.",
+  "gear_verdicts": [
+    {{
+      "id": "exact held_equipment_and_bases[].id",
+      "action": "equip_now" | "keep_later" | "craft_base" | "sell_disenchant",
+      "note": "Short 5-10 word reason"
+    }}
+  ]
+}}"#
+    );
+
+    let mut ctx = build_ai_context_json_with_tree(snapshot, ledger, tree);
+    if let Some(obj) = ctx.as_object_mut() {
+        obj.insert("audit_focus".to_string(), serde_json::json!(focus_mode));
+    }
+
+    let raw = run_ai_raw(
+        config,
+        &system_prompt,
+        &ctx.to_string(),
+        None,
+        AI_TURN_TIMEOUT_SECS,
+        AiCallTier::Strategist,
+    )
+    .await?;
+    let val = extract_json_object(&raw)?;
+    let parsed: StashAuditResult = serde_json::from_value(val)
+        .map_err(|e| AiError::InvalidResponse(format!("Stash audit JSON mismatch: {e}")))?;
+
+    Ok(parsed)
 }

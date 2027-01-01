@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Layers, Monitor, RefreshCw, X } from 'lucide-react';
+import { Archive, Layers, Monitor, RefreshCw, X } from 'lucide-react';
 import {
+  adjustStashQuantity,
   captureClipboardItem,
   checkApiHealth,
   choosePassiveOption,
@@ -9,6 +10,7 @@ import {
   closeSecondScreenWindow,
   copyToClipboard,
   deleteHeldDrop,
+  deleteStashItem,
   deleteTriageDrop,
   equipHeldDrop,
   equipTriageDrop,
@@ -30,14 +32,19 @@ import {
   removeEquippedItem,
   removeSocketedJewel,
   resetCharacterLedger,
+  runStashAudit,
   scanScreenNow,
+  scanStashImageBase64,
+  scanStashTabNow,
   sendStrategistChat,
   setCaptureMode,
   setClipboardWatcher,
   subscribeLiveEvents,
   syncClientLogNow,
+  tagHeldDrop,
   testAiConnection,
   updateAiConfig,
+  upsertStashItem,
 } from './api';
 import { CharacterView } from './components/CharacterView';
 import { PasteModal, SettingsModal, SettingsTab } from './components/Modals';
@@ -49,6 +56,7 @@ import {
   GiCrestedHelmet,
   GiGamepad,
 } from './components/RpgIcons';
+import { StashView } from './components/StashView';
 import { StrategistView } from './components/StrategistView';
 import { COPY } from './i18n';
 import {
@@ -61,6 +69,7 @@ import {
   Language,
   LiveCharacterSnapshot,
   RuntimeStatus,
+  StashDrawer,
 } from './types';
 import {
   LANG_STORAGE_KEY,
@@ -71,7 +80,7 @@ import {
   writeStoredLang,
 } from './utils/stats';
 
-type NavTab = 'character' | 'strategist' | 'passives';
+type NavTab = 'character' | 'stash' | 'strategist' | 'passives';
 
 const EMPTY_SNAPSHOT: LiveCharacterSnapshot = {
   schema_version: 2,
@@ -268,7 +277,12 @@ export function App() {
             ? alert.next_passive_en || alert.next_passive_pt
             : alert.next_passive_pt || alert.next_passive_en;
         const prefix = COPY[activeLang].overlay.levelUp;
-        showToast(node ? `${prefix} ${node}` : prefix);
+        const unlocked = alert.unlocked_stash_items ?? [];
+        const stashMsg =
+          unlocked.length > 0
+            ? ` · ${COPY[activeLang].nav.stash}: ${unlocked.slice(0, 2).join(', ')}`
+            : '';
+        showToast(`${prefix}${node ? ` ${node}` : ''}${stashMsg}`);
       },
       onAiError: (info) => {
         if (cancelled) return;
@@ -403,6 +417,12 @@ export function App() {
           setLedger(res.ledger);
         }
         showToast(`${res.evaluation.verdict} (${res.evaluation.score}) · ${res.evaluation.item.name}`);
+      } else if ((res.kind === 'stash_gear' || res.kind === 'stash_stack') && res.ledger) {
+        if (ledgerSeqRef.current === lSeq) {
+          ledgerSeqRef.current += 1;
+          setLedger(res.ledger);
+        }
+        showToast(`${t.toast.stashCaptured}: ${res.name ?? ''}`);
       } else {
         const snap = await fetchSnapshot();
         if (snapSeqRef.current === snSeq) {
@@ -594,6 +614,112 @@ export function App() {
     }
   };
 
+  const handleTagHeld = async (evalId: string, stashTag: string | null) => {
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const next = await tagHeldDrop(evalId, stashTag);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(next);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleScanStashTab = async (drawerHint?: string) => {
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const res = await scanStashTabNow(drawerHint);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(res.ledger);
+      }
+      showToast(`${t.toast.stashScanned} (${res.items_count})`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+      throw err;
+    }
+  };
+
+  const handleScanStashImage = async (b64: string, mime: string, drawerHint?: string) => {
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const res = await scanStashImageBase64(b64, mime, drawerHint);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(res.ledger);
+      }
+      showToast(`${t.toast.stashScanned} (${res.items_count})`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+      throw err;
+    }
+  };
+
+  const handleUpsertStashItem = async (payload: {
+    drawer: StashDrawer;
+    name: string;
+    quantity: number;
+    level?: number | null;
+  }) => {
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const next = await upsertStashItem(payload);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(next);
+      }
+      showToast(`${t.toast.stashCaptured}: ${payload.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+      throw err;
+    }
+  };
+
+  const handleAdjustStashQuantity = async (itemId: string, delta: number) => {
+    const reqSeq = ++ledgerSeqRef.current;
+    try {
+      const res = await adjustStashQuantity(itemId, delta);
+      if (ledgerSeqRef.current === reqSeq) {
+        setLedger(res.ledger);
+      }
+      if (delta < 0) showToast(t.toast.stashConsumed);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleDeleteStashItem = async (itemId: string) => {
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const next = await deleteStashItem(itemId);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(next);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleRunStashAudit = async (focus: 'all' | 'gear' | 'gems') => {
+    setAiBusy(true);
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const res = await runStashAudit(focus);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(res.ledger);
+      }
+      showToast(t.toast.stashAudited);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
   const handleChoosePassive = async (id: string) => {
     setAiBusy(true);
     const lSeq = ledgerSeqRef.current;
@@ -777,6 +903,9 @@ export function App() {
   const passiveCount =
     Object.keys(snapshot.allocated_passives).length ||
     (snapshot.oauth_passive_hashes?.length ?? 0);
+  const stashTotalCount =
+    (ledger?.held_items?.length ?? 0) + (ledger?.smart_stash?.items?.length ?? 0);
+  const stashAlertCount = ledger?.smart_stash?.alerts?.length ?? 0;
 
   return (
     <div className="shell-root">
@@ -799,6 +928,18 @@ export function App() {
             >
               <GiCrestedHelmet size={15} aria-hidden="true" />
               <span>{t.nav.character}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`nav-tab ${tab === 'stash' ? 'is-active' : ''}`}
+              aria-current={tab === 'stash' ? 'page' : undefined}
+              onClick={() => setTab('stash')}
+            >
+              <Archive size={14} strokeWidth={1.9} aria-hidden="true" />
+              <span>{t.nav.stash}</span>
+              {stashTotalCount > 0 && <span className="nav-count">{stashTotalCount}</span>}
+              {stashAlertCount > 0 && <span className="nav-pip is-ok" aria-hidden="true" />}
             </button>
 
             <button
@@ -898,14 +1039,34 @@ export function App() {
               setPasteSlot(slot);
               setPasteOpen(true);
             }}
+            onOpenStash={() => setTab('stash')}
             onRemoveItem={(slot) => void handleRemoveItem(slot)}
             onRemoveJewel={(sid) => void handleRemoveJewel(sid)}
             onRemoveGem={(id) => void handleRemoveGem(id)}
             onEquipTriage={(id) => void handleEquipTriage(id)}
             onHoldTriage={(id) => void handleHoldTriage(id)}
             onDeleteTriage={(id) => void handleDeleteTriage(id)}
-            onEquipHeld={(id) => void handleEquipHeld(id)}
-            onDeleteHeld={(id) => void handleDeleteHeld(id)}
+          />
+        )}
+
+        {tab === 'stash' && (
+          <StashView
+            lang={lang}
+            snapshot={snapshot}
+            ledger={ledger}
+            status={status}
+            busy={busy}
+            aiBusy={aiBusy}
+            onChangeCaptureMode={(m) => void handleChangeCaptureMode(m)}
+            onScanStashTab={handleScanStashTab}
+            onScanStashImage={handleScanStashImage}
+            onUpsertStashItem={handleUpsertStashItem}
+            onAdjustQuantity={handleAdjustStashQuantity}
+            onDeleteStackItem={handleDeleteStashItem}
+            onEquipHeld={handleEquipHeld}
+            onDeleteHeld={handleDeleteHeld}
+            onTagHeld={handleTagHeld}
+            onRunAudit={handleRunStashAudit}
           />
         )}
 
@@ -957,6 +1118,7 @@ export function App() {
         onClose={() => setPasteOpen(false)}
         onCapture={handleCaptureClipboard}
         onEvaluateImage={handleEvaluateImage}
+        onScanStashImage={(b64, mime) => handleScanStashImage(b64, mime, 'auto')}
       />
 
       <SettingsModal

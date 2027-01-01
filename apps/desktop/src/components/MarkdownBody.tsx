@@ -16,6 +16,7 @@ export function MarkdownBody({ content }: MarkdownBodyProps) {
         remarkPlugins={[remarkGfm]}
         components={{
           a: ({ children }) => <span className="md-link-text">{children}</span>,
+          img: ({ alt }) => (alt ? <span className="md-img-alt">{alt}</span> : null),
         }}
       >
         {content}

@@ -76,6 +76,13 @@ impl EvalLruCache {
             evaluated_by: rec.evaluated_by.clone(),
             evaluated_at: Utc::now(),
             from_cache: true,
+            stash_tag: None,
+            required_level: crate::stash::parse_required_level(
+                &item.requirements,
+                item.raw_text.as_deref(),
+            ),
+            audit_action: None,
+            audit_note: None,
         };
         // Move to front (MRU position)
         self.entries.insert(0, rec);

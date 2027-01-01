@@ -506,12 +506,14 @@ export default class ExileTomeOverlayExtension extends Extension {
         const nextPassive = (ledger?.passive_roadmap ?? []).find(p => !p.completed) ?? null;
         const pending = status?.pending_triage ?? [];
         const drop = (ledger?.triage_items ?? [])[0] ?? null;
+        const topAlert = (ledger?.smart_stash?.alerts ?? [])[0] ?? null;
 
         const hash = JSON.stringify({
             charName, lvl, res,
             np: nextPassive?.id, nh: nextPassive?.hop_cost,
             pend: pending.map(p => p.id),
             dropId: drop?.id, dropCache: drop?.from_cache,
+            alertId: topAlert?.id, alertTitle: topAlert?.title,
             mode: status?.capture_mode,
         });
         if (hash === this._lastRenderHash) return;
@@ -543,6 +545,9 @@ export default class ExileTomeOverlayExtension extends Extension {
                     ? `Analisando: ${first}...`
                     : `Analisando ${pending.length} itens (${first})...`
             );
+            this._pendingLbl.visible = true;
+        } else if (topAlert) {
+            this._pendingLbl.set_text(`Baú: ${topAlert.title}`);
             this._pendingLbl.visible = true;
         } else {
             this._pendingLbl.visible = false;
@@ -577,11 +582,13 @@ export default class ExileTomeOverlayExtension extends Extension {
             this._verdictBox.visible = false;
         }
 
-        const isEquipMode = status?.capture_mode === 'equip';
+        const mode = status?.capture_mode;
         this._hintLbl.set_text(
-            isEquipMode
+            mode === 'equip'
                 ? '● Modo Atualizar Equipamentos (Ctrl+C)'
-                : '● Ctrl+C ativo (Triagem rápida)'
+                : mode === 'stash'
+                    ? '● Modo Capturar pro Baú (Ctrl+C)'
+                    : '● Ctrl+C ativo (Triagem rápida)'
         );
     }
 }

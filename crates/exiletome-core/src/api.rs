@@ -1,7 +1,7 @@
 use crate::ai::{
-    launch_cli_login, load_ai_config, run_ai_evaluate_drop, run_ai_vision_scan,
-    run_passive_options_reanalysis, run_strategist_chat, save_ai_config_atomic, test_ai_connection,
-    AiConfig, AiConfigUpdate, AiProviderKind,
+    launch_cli_login, load_ai_config, run_ai_evaluate_drop, run_ai_stash_audit,
+    run_ai_stash_tab_scan, run_ai_vision_scan, run_passive_options_reanalysis, run_strategist_chat,
+    save_ai_config_atomic, test_ai_connection, AiConfig, AiConfigUpdate, AiProviderKind,
 };
 use crate::build_planner::{
     build_file_from_snapshot, export_build_planner_file, list_build_planner_files,
@@ -15,9 +15,9 @@ use crate::eval_cache::{
 use crate::gnome_bridge::{detect_gnome_bridge_status, install_gnome_overlay_bridge_extension};
 use crate::ledger::{
     apply_ledger_patch, hold_triage_drop, load_ledger_store, prune_expired_triage_items,
-    push_chat_turn, push_triage_drop, reconcile_ledger_with_snapshot, save_ledger_store_atomic,
-    CharacterLedger, ChatTurn, DropVerdict, EvaluatedDrop, LedgerDecision, LedgerStore,
-    MAX_DECISIONS,
+    push_chat_turn, push_held_gear_drop, push_triage_drop, reconcile_ledger_and_stash,
+    reconcile_ledger_with_snapshot, save_ledger_store_atomic, CharacterLedger, ChatTurn,
+    DropVerdict, EvaluatedDrop, LedgerDecision, LedgerStore, MAX_DECISIONS,
 };
 use crate::models::{
     CaptureMode, CapturedGem, CapturedStashItem, DataSource, DiscoveredPaths, EquippedItem,
@@ -30,6 +30,12 @@ use crate::oauth::{
     PkceAuthorization,
 };
 use crate::skilltree::{refresh_skilltree_from_ggg, SkillTreeGraph};
+use crate::stash::{
+    adjust_stash_stack_quantity, canonicalize_stash_stack_fields,
+    classify_clipboard_entry_to_stash, merge_vision_stash_scan, parse_required_level,
+    reconcile_stash_with_snapshot, sanitize_stash_tag, upsert_stash_stack, StashCaptureOutcome,
+    StashDrawer, StashStackItem, UpsertQuantityMode,
+};
 use crate::store::{save_snapshot_atomic, PrivateTempImage};
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
@@ -68,6 +74,8 @@ pub struct LevelUpAlertPayload {
     pub next_passive_pt: Option<String>,
     pub next_passive_en: Option<String>,
     pub reason: Option<String>,
+    #[serde(default)]
+    pub unlocked_stash_items: Vec<String>,
 }
 
 /// Broadcast events emitted by `CoreState` whenever HTTP or watcher mutations change
@@ -370,11 +378,12 @@ impl CoreState {
     pub async fn active_ledger(&self) -> CharacterLedger {
         let snap = self.snapshot.read().await.clone();
         let tree = self.skilltree.read().await.clone();
+        let lang = self.ai_config.read().await.response_language.clone();
         let key = LedgerStore::active_key_for_snapshot(&snap);
         let (changed, result) = {
             let mut store = self.ledger_store.write().await;
             let ledger = store.get_or_create_mut(&key);
-            let mut changed = reconcile_ledger_with_snapshot(ledger, &snap);
+            let (mut changed, _) = reconcile_ledger_and_stash(ledger, &snap, &lang, None);
             changed += prune_expired_triage_items(ledger, Utc::now());
 
             // Auto-clean legacy hallucinated/already-allocated passive roadmap entries once the official GGG tree is loaded
@@ -401,6 +410,87 @@ impl CoreState {
             let _ = self.persist_and_emit_active_ledger().await;
         }
         result
+    }
+
+    /// Reconciles Smart Stash alerts against the latest snapshot (empty sockets, level unlocks,
+    /// ready upgrades, uncut gems) and persists + emits `LedgerUpdated` when alerts changed.
+    pub async fn refresh_stash_alerts(&self) -> CharacterLedger {
+        let snap = self.snapshot.read().await.clone();
+        let lang = self.ai_config.read().await.response_language.clone();
+        let key = LedgerStore::active_key_for_snapshot(&snap);
+        let changed = {
+            let mut store = self.ledger_store.write().await;
+            let ledger = store.get_or_create_mut(&key);
+            let (c, _) = reconcile_ledger_and_stash(ledger, &snap, &lang, None);
+            c
+        };
+        if changed > 0 {
+            self.persist_and_emit_active_ledger().await
+        } else {
+            let store = self.ledger_store.read().await;
+            store.get_or_default(&key)
+        }
+    }
+
+    /// Captures a parsed PoE 2 `Ctrl+C` entry directly into Smart Stash (Gear/Bases → `held_items`,
+    /// Gems / Runes & Socketables / Currency → `smart_stash.items`) and reconciles live alerts.
+    pub async fn capture_parsed_into_stash(
+        &self,
+        parsed: ParsedClipboardEntry,
+        stash_tag: Option<String>,
+    ) -> (String, String, CharacterLedger) {
+        let snap = self.snapshot.read().await.clone();
+        let lang = self.ai_config.read().await.response_language.clone();
+        let key = LedgerStore::active_key_for_snapshot(&snap);
+        let outcome = classify_clipboard_entry_to_stash(parsed, stash_tag, &lang);
+        let (kind, item_name) = {
+            let mut store = self.ledger_store.write().await;
+            let ledger = store.get_or_create_mut(&key);
+            let res = match outcome {
+                StashCaptureOutcome::HeldGear(drop) => {
+                    let name = drop.item.name.clone();
+                    push_held_gear_drop(ledger, *drop);
+                    ("stash_gear".to_string(), name)
+                }
+                StashCaptureOutcome::Stack(stack_item, mode) => {
+                    let name = format!("{} (×{})", stack_item.name, stack_item.quantity);
+                    upsert_stash_stack(&mut ledger.smart_stash, stack_item, mode);
+                    ("stash_stack".to_string(), name)
+                }
+            };
+            reconcile_stash_with_snapshot(ledger, &snap, &lang, None);
+            ledger.updated_at = Utc::now();
+            res
+        };
+        let ledger = self.persist_and_emit_active_ledger().await;
+        (kind, item_name, ledger)
+    }
+
+    /// Scans an open PoE 2 Stash Tab screenshot via multimodal Vision AI, merges all visible
+    /// non-zero currency/rune/gem stacks into Smart Stash, reconciles alerts, and emits updates.
+    pub async fn scan_stash_tab_image(
+        &self,
+        image_path: &Path,
+        drawer_hint: Option<&str>,
+    ) -> Result<(String, usize, String, CharacterLedger), crate::ai::AiError> {
+        let config = self.ai_config.read().await.clone();
+        let scan_res = run_ai_stash_tab_scan(&config, image_path, drawer_hint).await?;
+        let snap = self.snapshot.read().await.clone();
+        let key = LedgerStore::active_key_for_snapshot(&snap);
+        let count = {
+            let mut store = self.ledger_store.write().await;
+            let ledger = store.get_or_create_mut(&key);
+            let n = merge_vision_stash_scan(
+                &mut ledger.smart_stash,
+                scan_res.items,
+                scan_res.replace_drawer,
+            );
+            reconcile_stash_with_snapshot(ledger, &snap, &config.response_language, None);
+            ledger.updated_at = Utc::now();
+            n
+        };
+        let updated = self.persist_and_emit_active_ledger().await;
+        Ok((scan_res.detected_tab, count, scan_res.summary, updated))
     }
 
     /// Places an `EquippedItem` into the appropriate gear slot (`Ring1/Ring2`, multi-`Charm`/`Charm2`/`Charm3`,
@@ -564,6 +654,10 @@ impl CoreState {
                 evaluated_by: "Local Match".to_string(),
                 evaluated_at: Utc::now(),
                 from_cache: true,
+                stash_tag: None,
+                required_level: parse_required_level(&item.requirements, item.raw_text.as_deref()),
+                audit_action: None,
+                audit_note: None,
             };
             let key = LedgerStore::active_key_for_snapshot(&snap);
             {
@@ -805,10 +899,11 @@ impl CoreState {
             self.snapshot.read().await.clone()
         };
 
-        // Reconcile AI passive roadmap against newly allocated passives & official GGG graph
+        // Reconcile AI passive roadmap + Smart Stash level-unlock/rune alerts
         let key = LedgerStore::active_key_for_snapshot(&result);
         let tree = self.skilltree.read().await.clone();
-        let (migrated, reconciled_count, active_ledger, next_rec) = {
+        let lang = self.ai_config.read().await.response_language.clone();
+        let (migrated, reconciled_count, active_ledger, next_rec, unlocked_stash_items) = {
             let mut store = self.ledger_store.write().await;
             let mut migrated = false;
             if prev_key == "default"
@@ -827,7 +922,13 @@ impl CoreState {
                 }
             }
             let ledger = store.get_or_create_mut(&key);
-            let mut changed = reconcile_ledger_with_snapshot(ledger, &result);
+            let level_transition_prev = if is_incremental && new_level > prev_level {
+                prev_level
+            } else {
+                None
+            };
+            let (mut changed, unlocked_items) =
+                reconcile_ledger_and_stash(ledger, &result, &lang, level_transition_prev);
             if (had_passive_ops || changed > 0) && !ledger.passive_roadmap.is_empty() {
                 let prev = ledger.passive_roadmap.clone();
                 let validated =
@@ -843,7 +944,7 @@ impl CoreState {
                 .iter()
                 .find(|r| !r.completed)
                 .cloned();
-            (migrated, changed, ledger.clone(), next)
+            (migrated, changed, ledger.clone(), next, unlocked_items)
         };
         if migrated || reconciled_count > 0 {
             let _ = self.persist_and_emit_active_ledger().await;
@@ -851,7 +952,7 @@ impl CoreState {
             self.emit_ledger_updated(active_ledger);
         }
 
-        // Notify overlay automatically on live level-up or quest passive reward!
+        // Notify overlay automatically on live level-up or quest passive reward (including unlocked Stash items!)
         let gained_level = is_incremental && new_level > prev_level;
         let gained_quest_pts = is_incremental && new_quest_passives > prev_quest_passives;
         if gained_level || gained_quest_pts {
@@ -861,6 +962,11 @@ impl CoreState {
                 next_passive_pt: next_rec.as_ref().map(|r| r.name_pt.clone()),
                 next_passive_en: next_rec.as_ref().map(|r| r.name_en.clone()),
                 reason: next_rec.as_ref().map(|r| r.reason.clone()),
+                unlocked_stash_items: if gained_level {
+                    unlocked_stash_items
+                } else {
+                    Vec::new()
+                },
             });
         }
 
@@ -1174,7 +1280,21 @@ pub fn build_router(state: Arc<CoreState>) -> Router {
             "/api/ledger/held/{id}/equip",
             post(ledger_equip_held_handler),
         )
+        .route("/api/ledger/held/{id}/tag", post(ledger_tag_held_handler))
         .route("/api/ledger/held/{id}", delete(ledger_delete_held_handler))
+        // Hybrid Smart Stash endpoints
+        .route(
+            "/api/stash/scan-image",
+            post(stash_scan_image_handler)
+                .route_layer(DefaultBodyLimit::max(MAX_VISION_BODY_BYTES)),
+        )
+        .route("/api/stash/item", post(stash_upsert_item_handler))
+        .route(
+            "/api/stash/item/{id}/quantity",
+            post(stash_adjust_quantity_handler),
+        )
+        .route("/api/stash/item/{id}", delete(stash_delete_item_handler))
+        .route("/api/stash/audit", post(stash_audit_handler))
         // Retained backend OAuth endpoints (kept inactive in desktop UI until repo OAuth opens)
         .route("/api/oauth/template", get(oauth_template_handler))
         .route("/api/oauth/config", post(set_oauth_config_handler))
@@ -1286,6 +1406,7 @@ struct CaptureClipboardRequest {
     raw_text: String,
     slot_override: Option<String>,
     mode: Option<CaptureMode>,
+    stash_tag: Option<String>,
 }
 
 async fn capture_clipboard_handler(
@@ -1328,6 +1449,18 @@ async fn capture_clipboard_handler(
         Ok(p) => p,
         Err(e) => return json_err(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
     };
+
+    // Stash Mode: auto-organize any copied PoE 2 item straight into Smart Stash (Gear/Gems/Socketables/Currency)
+    if effective_mode == CaptureMode::Stash {
+        let (kind, item_name, ledger) =
+            state.capture_parsed_into_stash(parsed, req.stash_tag).await;
+        return Json(serde_json::json!({
+            "kind": kind,
+            "name": item_name,
+            "ledger": ledger,
+        }))
+        .into_response();
+    }
 
     // Evaluate Mode: run AI Strategic Evaluator on ANY PoE 2 entity without overwriting equipped gear!
     if effective_mode == CaptureMode::Evaluate {
@@ -1378,6 +1511,7 @@ async fn capture_clipboard_handler(
             };
 
             let _ = state.persist_and_emit_snapshot().await;
+            let _ = state.refresh_stash_alerts().await;
             Json(serde_json::json!({
                 "kind": "equipment",
                 "slot": key,
@@ -1391,6 +1525,7 @@ async fn capture_clipboard_handler(
                 CoreState::upsert_captured_gem(&mut snap, gem)
             };
             let _ = state.persist_and_emit_snapshot().await;
+            let _ = state.refresh_stash_alerts().await;
             Json(serde_json::json!({
                 "kind": "gem",
                 "slot": "Gem",
@@ -1433,6 +1568,7 @@ async fn delete_item_handler(
     };
     if removed {
         let _ = state.persist_and_emit_snapshot().await;
+        let _ = state.refresh_stash_alerts().await;
     }
     Json(serde_json::json!({ "removed": removed, "slot": canonical }))
 }
@@ -1453,6 +1589,7 @@ async fn delete_gem_handler(
     };
     if removed {
         let _ = state.persist_and_emit_snapshot().await;
+        let _ = state.refresh_stash_alerts().await;
     }
     Json(serde_json::json!({ "removed": removed, "id": gem_id }))
 }
@@ -1468,15 +1605,19 @@ async fn ai_config_handler(
     State(state): State<Arc<CoreState>>,
     Json(update): Json<AiConfigUpdate>,
 ) -> impl IntoResponse {
-    let public = {
+    let (lang_changed, public) = {
         let mut cfg = state.ai_config.write().await;
+        let prev_lang = cfg.response_language.clone();
         if let Err(e) = cfg.apply_update(update) {
             return json_err(StatusCode::BAD_REQUEST, e.to_string()).into_response();
         }
-        cfg.public_status()
+        (cfg.response_language != prev_lang, cfg.public_status())
     };
     state.persist_ai_config().await;
     state.emit_status_updated().await;
+    if lang_changed {
+        let _ = state.refresh_stash_alerts().await;
+    }
     Json(public).into_response()
 }
 
@@ -1930,6 +2071,7 @@ async fn delete_jewel_handler(
     };
     if removed {
         let _ = state.persist_and_emit_snapshot().await;
+        let _ = state.refresh_stash_alerts().await;
     }
     Json(serde_json::json!({ "removed": removed, "socket_id": socket_id }))
 }
@@ -2087,10 +2229,12 @@ async fn ledger_equip_triage_handler(
             Err(e) => return json_err(StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
         };
 
+    let lang = state.ai_config.read().await.response_language.clone();
     {
         let mut store = state.ledger_store.write().await;
         let ledger = store.get_or_create_mut(&key);
         ledger.triage_items.retain(|t| t.id != eval_id);
+        reconcile_stash_with_snapshot(ledger, &snapshot, &lang, None);
         ledger.updated_at = Utc::now();
     }
     let ledger = state.persist_and_emit_active_ledger().await;
@@ -2104,10 +2248,15 @@ async fn ledger_hold_triage_handler(
 ) -> impl IntoResponse {
     let snap = state.snapshot.read().await.clone();
     let key = LedgerStore::active_key_for_snapshot(&snap);
+    let lang = state.ai_config.read().await.response_language.clone();
     let held = {
         let mut store = state.ledger_store.write().await;
         let ledger = store.get_or_create_mut(&key);
-        hold_triage_drop(ledger, &eval_id)
+        let res = hold_triage_drop(ledger, &eval_id);
+        if res.is_some() {
+            reconcile_stash_with_snapshot(ledger, &snap, &lang, None);
+        }
+        res
     };
     if held.is_none() {
         return json_err(StatusCode::NOT_FOUND, "Triage item not found.").into_response();
@@ -2143,14 +2292,47 @@ async fn ledger_equip_held_handler(
             Err(e) => return json_err(StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
         };
 
+    let lang = state.ai_config.read().await.response_language.clone();
     {
         let mut store = state.ledger_store.write().await;
         let ledger = store.get_or_create_mut(&key);
         ledger.held_items.retain(|t| t.id != eval_id);
+        reconcile_stash_with_snapshot(ledger, &snapshot, &lang, None);
         ledger.updated_at = Utc::now();
     }
     let ledger = state.persist_and_emit_active_ledger().await;
     Json(serde_json::json!({ "snapshot": snapshot, "ledger": ledger })).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct TagHeldItemRequest {
+    stash_tag: Option<String>,
+}
+
+async fn ledger_tag_held_handler(
+    State(state): State<Arc<CoreState>>,
+    AxumPath(eval_id): AxumPath<String>,
+    Json(req): Json<TagHeldItemRequest>,
+) -> impl IntoResponse {
+    let snap = state.snapshot.read().await.clone();
+    let key = LedgerStore::active_key_for_snapshot(&snap);
+    let cleaned = sanitize_stash_tag(req.stash_tag.as_deref());
+    let updated_found = {
+        let mut store = state.ledger_store.write().await;
+        let ledger = store.get_or_create_mut(&key);
+        if let Some(entry) = ledger.held_items.iter_mut().find(|h| h.id == eval_id) {
+            entry.stash_tag = cleaned;
+            ledger.updated_at = Utc::now();
+            true
+        } else {
+            false
+        }
+    };
+    if !updated_found {
+        return json_err(StatusCode::NOT_FOUND, "Stored gear item not found.").into_response();
+    }
+    let updated = state.persist_and_emit_active_ledger().await;
+    Json(updated).into_response()
 }
 
 async fn ledger_delete_held_handler(
@@ -2158,15 +2340,284 @@ async fn ledger_delete_held_handler(
     AxumPath(eval_id): AxumPath<String>,
 ) -> impl IntoResponse {
     let snap = state.snapshot.read().await.clone();
+    let lang = state.ai_config.read().await.response_language.clone();
     let key = LedgerStore::active_key_for_snapshot(&snap);
     {
         let mut store = state.ledger_store.write().await;
         let ledger = store.get_or_create_mut(&key);
         ledger.held_items.retain(|t| t.id != eval_id);
+        reconcile_stash_with_snapshot(ledger, &snap, &lang, None);
         ledger.updated_at = Utc::now();
     }
     let updated = state.persist_and_emit_active_ledger().await;
     Json(updated)
+}
+
+/* ==================== Hybrid Smart Stash Handlers ==================== */
+
+#[derive(Debug, Deserialize)]
+struct StashScanImageRequest {
+    image_base64: String,
+    mime_type: Option<String>,
+    drawer_hint: Option<String>,
+}
+
+async fn stash_scan_image_handler(
+    State(state): State<Arc<CoreState>>,
+    Json(req): Json<StashScanImageRequest>,
+) -> impl IntoResponse {
+    let raw_b64 = req
+        .image_base64
+        .trim()
+        .split_once(",")
+        .map(|(_, rest)| rest)
+        .unwrap_or(req.image_base64.trim());
+    let bytes = match STANDARD.decode(raw_b64) {
+        Ok(b) if !b.is_empty() && b.len() <= 8 * 1024 * 1024 => b,
+        Ok(_) => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "Image payload must be between 1 byte and 8 MB.",
+            )
+            .into_response()
+        }
+        Err(e) => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid base64 image: {e}"),
+            )
+            .into_response()
+        }
+    };
+
+    let ext = match req.mime_type.as_deref() {
+        Some("image/jpeg") => "jpg",
+        Some("image/webp") => "webp",
+        _ => "png",
+    };
+
+    let tmp_img =
+        match tokio::task::spawn_blocking(move || PrivateTempImage::create_with_bytes(ext, &bytes))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()))
+        {
+            Ok(img) => img,
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        };
+
+    let res = state
+        .scan_stash_tab_image(tmp_img.path(), req.drawer_hint.as_deref())
+        .await;
+    drop(tmp_img);
+
+    match res {
+        Ok((detected_tab, items_count, summary, ledger)) => Json(serde_json::json!({
+            "detected_tab": detected_tab,
+            "items_count": items_count,
+            "summary": summary,
+            "ledger": ledger,
+        }))
+        .into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UpsertStashItemRequest {
+    drawer: StashDrawer,
+    name: String,
+    canonical_en: Option<String>,
+    kind: Option<String>,
+    quantity: u32,
+    level: Option<u32>,
+    effect: Option<String>,
+    stash_tag: Option<String>,
+}
+
+async fn stash_upsert_item_handler(
+    State(state): State<Arc<CoreState>>,
+    Json(req): Json<UpsertStashItemRequest>,
+) -> impl IntoResponse {
+    if req.drawer == StashDrawer::Gear {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "Use Ctrl+C capture or Hold for equipment items.",
+        )
+        .into_response();
+    }
+    let name = req.name.trim().to_string();
+    if name.is_empty() || name.len() > 120 {
+        return json_err(StatusCode::BAD_REQUEST, "Invalid stash item name.").into_response();
+    }
+    if req.quantity == 0 {
+        return json_err(StatusCode::BAD_REQUEST, "Quantity must be at least 1.").into_response();
+    }
+
+    let snap = state.snapshot.read().await.clone();
+    let lang = state.ai_config.read().await.response_language.clone();
+    let key = LedgerStore::active_key_for_snapshot(&snap);
+
+    let spec = canonicalize_stash_stack_fields(
+        req.drawer,
+        &name,
+        req.canonical_en.as_deref(),
+        req.kind.as_deref(),
+        req.level,
+        req.effect.as_deref(),
+        &lang,
+    );
+
+    let item = StashStackItem {
+        id: spec.id,
+        drawer: spec.drawer,
+        name: spec.name,
+        canonical_en: spec.canonical_en,
+        kind: spec.kind,
+        quantity: req.quantity.clamp(1, 999_999),
+        level: spec.level,
+        effect: spec.effect,
+        mods: Vec::new(),
+        stash_tag: sanitize_stash_tag(req.stash_tag.as_deref()),
+        source: DataSource::Clipboard,
+        updated_at: Utc::now(),
+    };
+
+    {
+        let mut store = state.ledger_store.write().await;
+        let ledger = store.get_or_create_mut(&key);
+        upsert_stash_stack(&mut ledger.smart_stash, item, UpsertQuantityMode::Set);
+        reconcile_stash_with_snapshot(ledger, &snap, &lang, None);
+        ledger.updated_at = Utc::now();
+    }
+    let updated = state.persist_and_emit_active_ledger().await;
+    Json(updated).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct AdjustStashQuantityRequest {
+    delta: Option<i32>,
+    quantity: Option<u32>,
+}
+
+async fn stash_adjust_quantity_handler(
+    State(state): State<Arc<CoreState>>,
+    AxumPath(item_id): AxumPath<String>,
+    Json(req): Json<AdjustStashQuantityRequest>,
+) -> impl IntoResponse {
+    let snap = state.snapshot.read().await.clone();
+    let lang = state.ai_config.read().await.response_language.clone();
+    let key = LedgerStore::active_key_for_snapshot(&snap);
+    let result = {
+        let mut store = state.ledger_store.write().await;
+        let ledger = store.get_or_create_mut(&key);
+        let res = if let Some(abs_qty) = req.quantity {
+            if abs_qty == 0 {
+                let before = ledger.smart_stash.items.len();
+                ledger.smart_stash.items.retain(|i| i.id != item_id);
+                if ledger.smart_stash.items.len() != before {
+                    Some(0)
+                } else {
+                    None
+                }
+            } else if let Some(it) = ledger
+                .smart_stash
+                .items
+                .iter_mut()
+                .find(|i| i.id == item_id)
+            {
+                it.quantity = abs_qty.min(999_999);
+                it.updated_at = Utc::now();
+                Some(it.quantity)
+            } else {
+                None
+            }
+        } else {
+            adjust_stash_stack_quantity(&mut ledger.smart_stash, &item_id, req.delta.unwrap_or(-1))
+        };
+        if res.is_some() {
+            reconcile_stash_with_snapshot(ledger, &snap, &lang, None);
+            ledger.updated_at = Utc::now();
+        }
+        res
+    };
+
+    if result.is_none() {
+        return json_err(StatusCode::NOT_FOUND, "Stash item not found.").into_response();
+    }
+    let updated = state.persist_and_emit_active_ledger().await;
+    Json(serde_json::json!({ "quantity": result.unwrap_or(0), "ledger": updated })).into_response()
+}
+
+async fn stash_delete_item_handler(
+    State(state): State<Arc<CoreState>>,
+    AxumPath(item_id): AxumPath<String>,
+) -> impl IntoResponse {
+    let snap = state.snapshot.read().await.clone();
+    let lang = state.ai_config.read().await.response_language.clone();
+    let key = LedgerStore::active_key_for_snapshot(&snap);
+    {
+        let mut store = state.ledger_store.write().await;
+        let ledger = store.get_or_create_mut(&key);
+        ledger.smart_stash.items.retain(|i| i.id != item_id);
+        reconcile_stash_with_snapshot(ledger, &snap, &lang, None);
+        ledger.updated_at = Utc::now();
+    }
+    let updated = state.persist_and_emit_active_ledger().await;
+    Json(updated)
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct StashAuditRequest {
+    focus: Option<String>,
+}
+
+async fn stash_audit_handler(
+    State(state): State<Arc<CoreState>>,
+    Json(req): Json<StashAuditRequest>,
+) -> impl IntoResponse {
+    let cfg = state.ai_config.read().await.clone();
+    let snap = state.snapshot.read().await.clone();
+    let tree = self_or_state_tree(&state).await;
+    let current_ledger = state.active_ledger().await;
+
+    let audit =
+        match run_ai_stash_audit(&cfg, &snap, &current_ledger, &tree, req.focus.as_deref()).await {
+            Ok(res) => res,
+            Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        };
+
+    let latest_snap = state.snapshot.read().await.clone();
+    let key = LedgerStore::active_key_for_snapshot(&latest_snap);
+    let mut updated_gear = 0usize;
+    {
+        let mut store = state.ledger_store.write().await;
+        let ledger = store.get_or_create_mut(&key);
+        for v in &audit.gear_verdicts {
+            if let Some(held) = ledger.held_items.iter_mut().find(|h| h.id == v.id) {
+                held.audit_action = Some(v.action);
+                if !v.note.trim().is_empty() {
+                    held.audit_note = Some(v.note.trim().to_string());
+                }
+                updated_gear += 1;
+            }
+        }
+        ledger.smart_stash.last_audit_summary = Some(audit.summary.clone());
+        ledger.smart_stash.last_audit_at = Some(Utc::now());
+        reconcile_stash_with_snapshot(ledger, &latest_snap, &cfg.response_language, None);
+        ledger.updated_at = Utc::now();
+    }
+    let updated_ledger = state.persist_and_emit_active_ledger().await;
+    Json(serde_json::json!({
+        "summary": audit.summary,
+        "updated_gear": updated_gear,
+        "ledger": updated_ledger,
+    }))
+    .into_response()
+}
+
+async fn self_or_state_tree(state: &Arc<CoreState>) -> Arc<SkillTreeGraph> {
+    state.skilltree.read().await.clone()
 }
 
 async fn ledger_delete_triage_handler(
