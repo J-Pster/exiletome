@@ -1,0 +1,208 @@
+.et-hud-root {
+    background-color: rgba(12, 11, 9, 0.84);
+    border: 1px solid rgba(212, 162, 89, 0.62);
+    border-radius: 6px;
+    padding: 9px 11px;
+    width: 344px;
+    color: #efe9dc;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.62);
+}
+
+.et-hud-head {
+    spacing: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid rgba(212, 162, 89, 0.22);
+}
+
+.et-hud-title {
+    font-weight: 700;
+    font-size: 12.5px;
+    color: #f3e4c3;
+}
+
+.et-hud-lvl {
+    font-weight: 700;
+    font-size: 11.5px;
+    color: #d4a259;
+}
+
+.et-hud-res-fire { color: #f87171; font-size: 11px; font-weight: 700; }
+.et-hud-res-cold { color: #60a5fa; font-size: 11px; font-weight: 700; }
+.et-hud-res-light { color: #facc15; font-size: 11px; font-weight: 700; }
+.et-hud-res-chaos { color: #c084fc; font-size: 11px; font-weight: 700; }
+
+.et-hud-icon-btn {
+    padding: 2px 6px;
+    border-radius: 4px;
+    background-color: rgba(255, 255, 255, 0.06);
+    color: #cfc6b4;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.et-hud-icon-btn:hover {
+    background-color: rgba(212, 162, 89, 0.26);
+    color: #fff6e0;
+}
+
+.et-hud-section {
+    margin-top: 7px;
+    padding: 6px 8px;
+    border-radius: 5px;
+    background-color: rgba(22, 20, 17, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    spacing: 4px;
+}
+
+.et-hud-kicker {
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #9e9585;
+    letter-spacing: 0.6px;
+}
+
+.et-hud-passive-name {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #f4efe6;
+}
+
+.et-hud-hop {
+    padding: 1px 6px;
+    border-radius: 4px;
+    background-color: rgba(212, 162, 89, 0.16);
+    border: 1px solid rgba(212, 162, 89, 0.45);
+    color: #e4be7a;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.et-hud-pending {
+    margin-top: 6px;
+    padding: 5px 8px;
+    border-radius: 4px;
+    background-color: rgba(212, 162, 89, 0.14);
+    border: 1px solid rgba(212, 162, 89, 0.36);
+    color: #e8c78a;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.et-hud-verdict-upgrade {
+    border-color: rgba(74, 222, 128, 0.52);
+}
+
+.et-hud-verdict-craft {
+    border-color: rgba(212, 162, 89, 0.52);
+}
+
+.et-hud-verdict-keep {
+    border-color: rgba(96, 165, 250, 0.45);
+}
+
+.et-hud-seal {
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #0c0b09;
+    background-color: #d4a259;
+}
+
+.et-hud-seal-upgrade { background-color: #4ade80; color: #08130b; }
+.et-hud-seal-craft { background-color: #e2b462; color: #161006; }
+.et-hud-seal-keep { background-color: #60a5fa; color: #07111e; }
+.et-hud-seal-sell { background-color: #787166; color: #f4efe6; }
+
+.et-hud-item-name {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #e7be72;
+}
+
+.et-hud-headline {
+    font-size: 11px;
+    color: #d4cbb9;
+}
+
+.et-hud-deltas {
+    spacing: 5px;
+}
+
+.et-hud-delta {
+    padding: 1px 6px;
+    border-radius: 4px;
+    background-color: rgba(255, 255, 255, 0.06);
+    color: #d9d1c2;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.et-hud-delta-pos {
+    background-color: rgba(74, 222, 128, 0.14);
+    color: #86efac;
+}
+
+.et-hud-delta-neg {
+    background-color: rgba(248, 113, 113, 0.14);
+    color: #fca5a5;
+}
+
+.et-hud-actions {
+    margin-top: 4px;
+    spacing: 6px;
+}
+
+.et-hud-btn-equip {
+    padding: 3px 9px;
+    border-radius: 4px;
+    background-color: rgba(74, 222, 128, 0.22);
+    border: 1px solid rgba(74, 222, 128, 0.55);
+    color: #86efac;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.et-hud-btn-equip:hover {
+    background-color: rgba(74, 222, 128, 0.36);
+}
+
+.et-hud-btn-hold {
+    padding: 3px 9px;
+    border-radius: 4px;
+    background-color: rgba(212, 162, 89, 0.18);
+    border: 1px solid rgba(212, 162, 89, 0.45);
+    color: #f0d090;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.et-hud-btn-hold:hover {
+    background-color: rgba(212, 162, 89, 0.32);
+}
+
+.et-hud-btn-dismiss {
+    padding: 3px 8px;
+    border-radius: 4px;
+    background-color: rgba(255, 255, 255, 0.06);
+    color: #b4aa98;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.et-hud-btn-dismiss:hover {
+    background-color: rgba(248, 113, 113, 0.22);
+    color: #fca5a5;
+}
+
+.et-hud-foot {
+    margin-top: 6px;
+    padding-top: 5px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    spacing: 6px;
+}
+
+.et-hud-hint {
+    font-size: 10px;
+    color: #86efac;
+}

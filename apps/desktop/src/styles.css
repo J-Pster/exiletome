@@ -3122,6 +3122,253 @@ textarea:focus-visible {
   border-color: var(--danger-ring);
 }
 
+/* ==================== v0.5 Graph Passives, Multi-Charm, Jewels, Holding & Parallel Triage ==================== */
+.folio-subhead-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.update-gear-banner {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  background: var(--accent-tint);
+  border: 1px solid var(--border-brass);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.altar-add-charm {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 72px;
+  min-height: 64px;
+  padding: 6px 8px;
+  border-radius: var(--r-md);
+  border: 1px dashed var(--border-brass);
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.altar-add-charm:hover {
+  background: var(--accent-tint);
+}
+
+.altar-jewels-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.altar-jewels-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--magic);
+  flex-shrink: 0;
+}
+
+.altar-jewels-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.jewel-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--magic-ring);
+  background: var(--bg);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.jewel-chip.is-empty {
+  border-color: var(--border);
+  color: var(--text-muted);
+}
+
+.jewel-chip.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+
+.jewel-chip-idx {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--magic);
+}
+
+.triage-pending-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.triage-scanning-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: var(--r-sm);
+  background: var(--accent-tint);
+  border: 1px solid var(--border-brass);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.triage-scanning-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.triage-scanning-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+@keyframes spin-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin-icon {
+  animation: spin-slow 1s linear infinite;
+  flex-shrink: 0;
+}
+
+.verdict-top-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ttl-pip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.ribbon-node.is-interactive {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 9px 10px;
+  cursor: default;
+}
+
+.ribbon-node-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.ribbon-node-head-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ribbon-node-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ribbon-node-stat {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ribbon-choose-btn {
+  align-self: flex-start;
+  margin-top: auto;
+}
+
+.jewel-sockets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+}
+
+.jsocket-card {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--text-primary);
+  border: 1px solid var(--magic-ring);
+}
+
+.jsocket-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 /* ==================== Responsive Adaptation ==================== */
 @media (max-width: 960px) {
   .grimoire-split,
@@ -3138,7 +3385,8 @@ textarea:focus-visible {
 
 /* ==================== Graceful prefers-reduced-motion ==================== */
 @media (prefers-reduced-motion: reduce) {
-  .rpg-modal {
+  .rpg-modal,
+  .spin-icon {
     animation: none;
   }
   .btn-rpg,

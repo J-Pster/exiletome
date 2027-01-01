@@ -20,11 +20,17 @@ pub enum GearSlot {
     LifeFlask,
     ManaFlask,
     Charm,
+    Charm2,
+    Charm3,
     Jewel,
     Unknown,
 }
 
 impl GearSlot {
+    pub fn is_charm(&self) -> bool {
+        matches!(self, GearSlot::Charm | GearSlot::Charm2 | GearSlot::Charm3)
+    }
+
     pub fn as_key(&self) -> &'static str {
         match self {
             GearSlot::Weapon1 => "Weapon1",
@@ -42,6 +48,8 @@ impl GearSlot {
             GearSlot::LifeFlask => "LifeFlask",
             GearSlot::ManaFlask => "ManaFlask",
             GearSlot::Charm => "Charm",
+            GearSlot::Charm2 => "Charm2",
+            GearSlot::Charm3 => "Charm3",
             GearSlot::Jewel => "Jewel",
             GearSlot::Unknown => "Unknown",
         }
@@ -63,7 +71,9 @@ impl GearSlot {
             "Belt" => GearSlot::Belt,
             "LifeFlask" | "Life Flask" => GearSlot::LifeFlask,
             "ManaFlask" | "Mana Flask" => GearSlot::ManaFlask,
-            "Charm" | "Charm 1" | "Charm 2" | "Charm 3" => GearSlot::Charm,
+            "Charm" | "Charm1" | "Charm 1" => GearSlot::Charm,
+            "Charm2" | "Charm 2" => GearSlot::Charm2,
+            "Charm3" | "Charm 3" => GearSlot::Charm3,
             "Jewel" => GearSlot::Jewel,
             _ => GearSlot::Unknown,
         }
@@ -149,13 +159,13 @@ pub enum DataSource {
 }
 
 /// Controls what passive `Ctrl+C` capture does:
-/// - `Equip`: populates equipped gear slots and captured gems (Setup / Gear Update mode)
-/// - `Evaluate`: evaluates drops/stash items via the AI Strategist without overwriting equipped gear
+/// - `Evaluate` (default): evaluates drops/stash items in parallel via AI Triage without overwriting equipped gear
+/// - `Equip`: updates equipped gear slots, charms, jewels, and gems when the user activates "Update Equipment"
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum CaptureMode {
-    #[default]
     Equip,
+    #[default]
     Evaluate,
 }
 
@@ -334,6 +344,9 @@ pub struct LiveCharacterSnapshot {
     pub oauth_passive_hashes: Vec<u64>,
     /// Equipped items keyed by canonical GearSlot key.
     pub equipped_items: BTreeMap<String, EquippedItem>,
+    /// Jewels socketed into allocated passive tree Jewel Sockets (keyed by passive `jewel_slot*` ID).
+    #[serde(default)]
+    pub socketed_jewels: BTreeMap<String, EquippedItem>,
     /// Active skill + support link groups.
     #[serde(default)]
     pub skill_groups: Vec<GemLinkGroup>,
@@ -357,6 +370,7 @@ impl Default for LiveCharacterSnapshot {
             allocated_passives: BTreeMap::new(),
             oauth_passive_hashes: Vec::new(),
             equipped_items: BTreeMap::new(),
+            socketed_jewels: BTreeMap::new(),
             skill_groups: Vec::new(),
             captured_gems: Vec::new(),
             recent_events: Vec::new(),
@@ -371,6 +385,51 @@ impl LiveCharacterSnapshot {
             self.active_sources.push(src);
         }
     }
+
+    /// Detects how many Charm (`Patuá`) slots the character currently has available based on
+    /// their equipped Belt's base implicit (`Has N Charm Slots` / `Tem N Espaços de Patuá`) plus
+    /// additive explicit mods (`+1/+2 Charm Slots` / `+1/+2 Espaços de Patuá`), clamped to 1..=3
+    /// and always at least the highest currently equipped Charm slot index.
+    pub fn charm_slot_capacity(&self) -> usize {
+        use regex::Regex;
+        use std::sync::OnceLock;
+        static BASE_CHARM_RE: OnceLock<Regex> = OnceLock::new();
+        static BONUS_CHARM_RE: OnceLock<Regex> = OnceLock::new();
+        let base_re = BASE_CHARM_RE.get_or_init(|| {
+            Regex::new(r"(?i)(?:has|tem)\s+(\d+)(?:\([^)]*\))?\s+(?:charm\s+slots?|espa[cç]os?\s+de\s+patu[aá])").unwrap()
+        });
+        let bonus_re = BONUS_CHARM_RE.get_or_init(|| {
+            Regex::new(r"(?i)\+(\d+)(?:\([^)]*\))?\s+(?:to\s+)?(?:charm\s+slots?|espa[cç]os?\s+de\s+patu[aá])").unwrap()
+        });
+
+        let mut base = 1usize;
+        let mut bonus = 0usize;
+        if let Some(belt) = self.equipped_items.get("Belt") {
+            for line in belt
+                .implicits
+                .iter()
+                .chain(belt.explicits.iter())
+                .chain(belt.runes_and_enchants.iter())
+            {
+                if let Some(m) = base_re.captures(line) {
+                    if let Ok(n) = m[1].parse::<usize>() {
+                        base = base.max(n);
+                    }
+                } else if let Some(m) = bonus_re.captures(line) {
+                    if let Ok(n) = m[1].parse::<usize>() {
+                        bonus = bonus.saturating_add(n);
+                    }
+                }
+            }
+        }
+        let mut cap = base.saturating_add(bonus).clamp(1, 3);
+        if self.equipped_items.contains_key("Charm3") {
+            cap = cap.max(3);
+        } else if self.equipped_items.contains_key("Charm2") {
+            cap = cap.max(2);
+        }
+        cap
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -382,7 +441,30 @@ pub struct DiscoveredPaths {
     pub ledger_file_path: String,
     #[serde(default)]
     pub ai_config_path: String,
+    #[serde(default)]
+    pub eval_cache_path: String,
+    #[serde(default)]
+    pub skilltree_cache_path: String,
     pub os: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingTriageItem {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub slot: String,
+    pub started_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GnomeBridgeStatus {
+    pub is_gnome_wayland: bool,
+    pub installed: bool,
+    pub enabled: bool,
+    pub active: bool,
+    pub needs_relogin: bool,
+    pub extension_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -432,5 +514,15 @@ pub struct RuntimeStatus {
     pub ai_configured: bool,
     #[serde(default)]
     pub ai_provider_label: Option<String>,
+    #[serde(default)]
+    pub eval_cache_entries: usize,
+    #[serde(default)]
+    pub eval_cache_hits: u64,
+    #[serde(default)]
+    pub skilltree_nodes: usize,
+    #[serde(default)]
+    pub pending_triage: Vec<PendingTriageItem>,
+    #[serde(default)]
+    pub gnome_bridge: GnomeBridgeStatus,
     pub oauth: OAuthConfigState,
 }

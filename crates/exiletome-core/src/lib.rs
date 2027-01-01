@@ -4,9 +4,12 @@ pub mod build_planner;
 pub mod client_log;
 pub mod clipboard;
 pub mod discovery;
+pub mod eval_cache;
+pub mod gnome_bridge;
 pub mod ledger;
 pub mod models;
 pub mod oauth;
+pub mod skilltree;
 pub mod store;
 
 #[cfg(test)]
@@ -344,6 +347,7 @@ Cria vinhas que desaceleram inimigos.
         assert_eq!(resp.status(), StatusCode::OK);
 
         let body = serde_json::json!({
+            "mode": "equip",
             "raw_text": "Item Class: Boots\nRarity: Rare\nWind Tread\nRawhide Boots\n--------\nItem Level: 24\n--------\n20% increased Movement Speed\n+42 to maximum Life"
         });
         let capture_resp = app
@@ -528,6 +532,9 @@ Cria vinhas que desaceleram inimigos.
                         reason: "Core plant node".to_string(),
                         priority: 1,
                         completed: false,
+                        hop_cost: None,
+                        path_steps: Vec::new(),
+                        stats: Vec::new(),
                     },
                     PassiveRecommendation {
                         id: "forced_outcome".to_string(),
@@ -537,6 +544,9 @@ Cria vinhas que desaceleram inimigos.
                         reason: "Guaranteed critical hits".to_string(),
                         priority: 2,
                         completed: false,
+                        hop_cost: None,
+                        path_steps: Vec::new(),
+                        stats: Vec::new(),
                     },
                 ]),
                 slot_priorities: None,
@@ -571,6 +581,7 @@ Cria vinhas que desaceleram inimigos.
         cfg.apply_update(AiConfigUpdate {
             provider: Some(AiProviderKind::GeminiApi),
             model: Some("gemini-2.5-flash".to_string()),
+            triage_model: None,
             gemini_api_key: Some("AIza-super-secret-value".to_string()),
             anthropic_api_key: None,
             openai_api_key: None,
@@ -1280,6 +1291,7 @@ Cria vinhas que desaceleram inimigos.
                     .header("content-type", "application/json")
                     .body(Body::from(
                         serde_json::json!({
+                            "mode": "equip",
                             "raw_text": "Item Class: Skill Gems\nRarity: Gem\nEntangle\n--------\nSpell, Area, Plant\nLevel: 8\nCost: 22 Mana"
                         })
                         .to_string(),
@@ -1525,6 +1537,7 @@ Cria vinhas que desaceleram inimigos.
         cfg.apply_update(AiConfigUpdate {
             provider: Some(AiProviderKind::GeminiApi),
             model: Some("gemini-2.5-pro".to_string()),
+            triage_model: None,
             gemini_api_key: Some("k1".to_string()),
             anthropic_api_key: None,
             openai_api_key: None,
@@ -1539,6 +1552,7 @@ Cria vinhas que desaceleram inimigos.
         cfg.apply_update(AiConfigUpdate {
             provider: None,
             model: None,
+            triage_model: None,
             gemini_api_key: None,
             anthropic_api_key: None,
             openai_api_key: None,
@@ -1551,6 +1565,7 @@ Cria vinhas que desaceleram inimigos.
         cfg.apply_update(AiConfigUpdate {
             provider: Some(AiProviderKind::OpenAiApi),
             model: None,
+            triage_model: None,
             gemini_api_key: None,
             anthropic_api_key: None,
             openai_api_key: None,
@@ -1779,6 +1794,9 @@ Creates vines.
             reason: "Mana".to_string(),
             priority: 1,
             completed: true,
+            hop_cost: None,
+            path_steps: Vec::new(),
+            stats: Vec::new(),
         }];
 
         apply_ledger_patch(
@@ -1793,6 +1811,9 @@ Creates vines.
                         reason: "Mana".to_string(),
                         priority: 1,
                         completed: false,
+                        hop_cost: None,
+                        path_steps: Vec::new(),
+                        stats: Vec::new(),
                     },
                     PassiveRecommendation {
                         id: "dup-id".to_string(),
@@ -1802,6 +1823,9 @@ Creates vines.
                         reason: "r1".to_string(),
                         priority: 2,
                         completed: false,
+                        hop_cost: None,
+                        path_steps: Vec::new(),
+                        stats: Vec::new(),
                     },
                     PassiveRecommendation {
                         id: "dup-id".to_string(),
@@ -1811,6 +1835,9 @@ Creates vines.
                         reason: "r2".to_string(),
                         priority: 3,
                         completed: false,
+                        hop_cost: None,
+                        path_steps: Vec::new(),
+                        stats: Vec::new(),
                     },
                 ]),
                 ..Default::default()
@@ -1946,6 +1973,9 @@ Creates vines.
                 reason: "Mana regen".to_string(),
                 priority: 1,
                 completed: false,
+                hop_cost: None,
+                path_steps: Vec::new(),
+                stats: Vec::new(),
             });
             ledger.chat_history.push(ChatTurn {
                 id: "u-1".to_string(),
@@ -2345,5 +2375,1344 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                 cwd_path.display()
             );
         }
+    }
+
+    #[test]
+    fn skilltree_graph_computes_real_frontier_enforces_unseen_path_and_rejects_hallucinations() {
+        use crate::models::PassiveNodeEntry;
+        use crate::skilltree::SkillTreeGraph;
+
+        let tree = SkillTreeGraph::load_bundled();
+        let st = tree.status();
+        assert!(st.total_nodes > 4000, "expected full official PoE 2 tree");
+
+        let mut snap = LiveCharacterSnapshot::default();
+        snap.character.class_or_ascendancy = Some("Oráculo".to_string());
+        for (id, name, asc) in [
+            (
+                "AscendancyDruid1Small7",
+                "Bônus de Dano Crítico em Você",
+                true,
+            ),
+            ("AscendancyDruid1Notable7", "Dos Males, o Menor", true),
+            ("physical62", "Crescimento Sem Limites", false),
+            ("physical67", "Voltar à Natureza", false),
+            ("jewel_slot2013", "Encaixe de [Jewel|Joia]", false),
+        ] {
+            snap.allocated_passives.insert(
+                id.to_string(),
+                PassiveNodeEntry {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    is_ascendancy: asc,
+                    allocated_at: None,
+                },
+            );
+        }
+
+        let frontier = tree.compute_frontier(&snap, &[], 6, 6);
+        assert_eq!(frontier.matched_in_graph, 5);
+        assert_eq!(frontier.ascendancy_name.as_deref(), Some("Oracle"));
+        assert!(!frontier.unseen_path_unlocked);
+        assert_eq!(frontier.jewel_sockets.len(), 1);
+        assert_eq!(frontier.jewel_sockets[0].node_id, "jewel_slot2013");
+
+        // Forced Outcome is 2 pts from The Lesser Harm
+        let forced = frontier
+            .reachable_ascendancy
+            .iter()
+            .find(|r| r.node_id == "AscendancyDruid1Notable8")
+            .expect("Forced Outcome must be reachable from The Lesser Harm");
+        assert_eq!(forced.hop_cost, 2);
+
+        // Hidden Oracle Unseen Path nodes must NOT appear before The Unseen Path is allocated!
+        assert!(
+            !frontier
+                .reachable_main
+                .iter()
+                .any(|r| r.node_id.starts_with("oracle_")),
+            "hidden Oracle nodes must remain locked until The Unseen Path is allocated"
+        );
+
+        // Validator must reject hallucinated "Bastião da Floresta" AND already-allocated "physical67"
+        let validated = tree.validate_recommendations(
+            vec![
+                PassiveRecommendation {
+                    id: "bastiao-da-floresta".to_string(),
+                    name_pt: "Bastião da Floresta".to_string(),
+                    name_en: "Bastion of the Forest".to_string(),
+                    kind: "notable".to_string(),
+                    reason: "Hallucinated node".to_string(),
+                    priority: 1,
+                    completed: false,
+                    hop_cost: None,
+                    path_steps: Vec::new(),
+                    stats: Vec::new(),
+                },
+                PassiveRecommendation {
+                    id: "physical67".to_string(),
+                    name_pt: "Voltar à Natureza".to_string(),
+                    name_en: "Return to Nature".to_string(),
+                    kind: "notable".to_string(),
+                    reason: "Already allocated".to_string(),
+                    priority: 2,
+                    completed: false,
+                    hop_cost: None,
+                    path_steps: Vec::new(),
+                    stats: Vec::new(),
+                },
+                PassiveRecommendation {
+                    id: "AscendancyDruid1Notable8".to_string(),
+                    name_pt: "Resultado Imposto".to_string(),
+                    name_en: "Forced Outcome".to_string(),
+                    kind: "ascendancy".to_string(),
+                    reason: "Inevitable crits".to_string(),
+                    priority: 3,
+                    completed: false,
+                    hop_cost: None,
+                    path_steps: Vec::new(),
+                    stats: Vec::new(),
+                },
+            ],
+            &snap,
+            &[],
+            3,
+        );
+        assert!(validated.len() >= 3);
+        assert!(!validated.iter().any(|r| r.id == "bastiao-da-floresta"));
+        assert!(!validated.iter().any(|r| r.id == "physical67"));
+        assert_eq!(validated[0].id, "AscendancyDruid1Notable8");
+        assert_eq!(validated[0].hop_cost, Some(2));
+        assert!(!validated[0].stats.is_empty());
+
+        // Choosing The Unseen Path via extra_chosen_ids unlocks oracle_* nodes and excludes itself
+        let chosen = vec!["AscendancyDruid1Notable2".to_string()];
+        let after_choice = tree.validate_recommendations(
+            vec![
+                PassiveRecommendation {
+                    id: "AscendancyDruid1Notable2".to_string(),
+                    name_pt: "O Caminho Oculto".to_string(),
+                    name_en: "The Unseen Path".to_string(),
+                    kind: "ascendancy".to_string(),
+                    reason: "Just chosen".to_string(),
+                    priority: 1,
+                    completed: false,
+                    hop_cost: None,
+                    path_steps: Vec::new(),
+                    stats: Vec::new(),
+                },
+                PassiveRecommendation {
+                    id: "oracle_rust_king8".to_string(),
+                    name_pt: "Unquenchable Iron".to_string(),
+                    name_en: "Unquenchable Iron".to_string(),
+                    kind: "notable".to_string(),
+                    reason: "Unlocked by The Unseen Path".to_string(),
+                    priority: 2,
+                    completed: false,
+                    hop_cost: None,
+                    path_steps: Vec::new(),
+                    stats: Vec::new(),
+                },
+            ],
+            &snap,
+            &chosen,
+            4,
+        );
+        assert!(
+            !after_choice
+                .iter()
+                .any(|r| r.id == "AscendancyDruid1Notable2"),
+            "just-chosen node must never be re-recommended"
+        );
+        assert!(
+            after_choice.iter().any(|r| r.id == "oracle_rust_king8"),
+            "hidden Oracle node must pass unlockConstraint when The Unseen Path is in extra_chosen_ids"
+        );
+
+        // Manually completed entries are preserved AND a valid far node with hop_cost: None does not trigger cleanup
+        let far_node = tree.get_by_id("crossbow29").expect("crossbow29 exists");
+        let far_rec = PassiveRecommendation {
+            id: far_node.id.clone(),
+            name_pt: far_node.n.clone(),
+            name_en: far_node.n.clone(),
+            kind: far_node.k.clone(),
+            reason: "Long-term distant target".to_string(),
+            priority: 1,
+            completed: false,
+            hop_cost: None,
+            path_steps: Vec::new(),
+            stats: far_node.s.clone(),
+        };
+        let manual_done = PassiveRecommendation {
+            id: "AscendancyDruid1Notable8".to_string(),
+            name_pt: "Resultado Imposto".to_string(),
+            name_en: "Forced Outcome".to_string(),
+            kind: "ascendancy".to_string(),
+            reason: "Manually checked off".to_string(),
+            priority: 2,
+            completed: true,
+            hop_cost: Some(2),
+            path_steps: Vec::new(),
+            stats: tree
+                .get_by_id("AscendancyDruid1Notable8")
+                .unwrap()
+                .s
+                .clone(),
+        };
+        assert!(
+            !tree.roadmap_needs_cleanup(&[far_rec.clone(), manual_done.clone()], &snap, &[]),
+            "valid far node with hop_cost: None must not spuriously re-trigger cleanup"
+        );
+        let preserved = tree.validate_recommendations(vec![manual_done, far_rec], &snap, &[], 2);
+        let done_entry = preserved
+            .iter()
+            .find(|r| r.id == "AscendancyDruid1Notable8")
+            .expect("manually completed entry must be preserved");
+        assert!(
+            done_entry.completed,
+            "manually completed entry must remain completed: true"
+        );
+    }
+
+    #[test]
+    fn eval_lru_cache_caps_at_500_invalidates_on_gear_change_and_detects_equipped_duplicates() {
+        use crate::eval_cache::{
+            compute_eval_fingerprint, find_matching_equipped_slot, load_eval_cache,
+            save_eval_cache_atomic, EvalLruCache, MAX_EVAL_CACHE_ENTRIES,
+        };
+        use crate::ledger::{DropVerdict, EvaluatedDrop};
+        use crate::models::{CapturedStashItem, DataSource, EquippedItem};
+        use chrono::Utc;
+
+        let dir = tempdir().unwrap();
+        let cache_path = dir.path().join("eval-cache.json");
+
+        let make_item = |name: &str, mods: Vec<&str>| CapturedStashItem {
+            id: format!("id-{name}"),
+            category: "equipment".to_string(),
+            slot: GearSlot::Belt,
+            item_class: "Belts".to_string(),
+            rarity: ItemRarity::Rare,
+            name: name.to_string(),
+            base_type: "Heavy Belt".to_string(),
+            item_level: Some(30),
+            quality: None,
+            sockets: None,
+            requirements: Vec::new(),
+            implicits: Vec::new(),
+            explicits: mods.into_iter().map(String::from).collect(),
+            runes_and_enchants: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: Utc::now(),
+        };
+
+        let mut cache = EvalLruCache::default();
+        for i in 0..(MAX_EVAL_CACHE_ENTRIES + 15) {
+            let item = make_item(&format!("Belt {i}"), vec!["+50 to maximum Life"]);
+            let eval = EvaluatedDrop {
+                id: format!("e-{i}"),
+                item,
+                verdict: DropVerdict::Upgrade,
+                score: 80,
+                headline: "Good".to_string(),
+                comparison: vec!["+50 Life".to_string()],
+                reasoning: "Upgrade".to_string(),
+                equipped_item_name: None,
+                evaluated_by: "Test".to_string(),
+                evaluated_at: Utc::now(),
+                from_cache: false,
+            };
+            cache.put(format!("fp-{i}"), &eval);
+        }
+        assert_eq!(cache.entries.len(), MAX_EVAL_CACHE_ENTRIES);
+        // Oldest 15 entries must have been evicted
+        let probe = make_item("Belt 0", vec!["+50 to maximum Life"]);
+        assert!(cache.get("fp-0", &probe).is_none());
+        let hit = cache.get("fp-514", &probe).expect("newest must hit");
+        assert!(hit.from_cache);
+        assert_eq!(cache.stats().total_hits, 1);
+
+        save_eval_cache_atomic(&cache_path, &cache).unwrap();
+        let reloaded = load_eval_cache(&cache_path);
+        assert_eq!(reloaded.entries.len(), MAX_EVAL_CACHE_ENTRIES);
+
+        // Fingerprint changes when equipped belt changes; equipped duplicate is caught locally
+        let mut snap = LiveCharacterSnapshot::default();
+        let ledger = CharacterLedger::new("JoaoPster");
+        let cand = make_item(
+            "Storm Coil",
+            vec!["+90 to maximum Life", "+25% to Fire Resistance"],
+        );
+        let fp1 = compute_eval_fingerprint(&cand, &snap, &ledger, "pt-BR");
+        snap.equipped_items.insert(
+            "Belt".to_string(),
+            EquippedItem {
+                slot: GearSlot::Belt,
+                item_class: "Belts".to_string(),
+                rarity: ItemRarity::Rare,
+                name: "Storm Coil".to_string(),
+                base_type: "Heavy Belt".to_string(),
+                item_level: Some(30),
+                quality: None,
+                sockets: None,
+                requirements: Vec::new(),
+                implicits: Vec::new(),
+                explicits: vec![
+                    "+25% to Fire Resistance".to_string(),
+                    "+90 to maximum Life".to_string(),
+                ],
+                runes_and_enchants: Vec::new(),
+                raw_text: None,
+                source: DataSource::Clipboard,
+                captured_at: Utc::now(),
+            },
+        );
+        let fp2 = compute_eval_fingerprint(&cand, &snap, &ledger, "pt-BR");
+        assert_ne!(fp1, fp2);
+        assert_eq!(
+            find_matching_equipped_slot(&cand, &snap).as_deref(),
+            Some("Belt")
+        );
+
+        // Changing resistances in another slot, belt charm capacity, or captured gems invalidates cache,
+        // while volatile death counts do NOT invalidate cache.
+        let mut snap_deaths = snap.clone();
+        snap_deaths.character.deaths += 5;
+        assert_eq!(
+            fp2,
+            compute_eval_fingerprint(&cand, &snap_deaths, &ledger, "pt-BR"),
+            "volatile deaths count must not invalidate eval cache"
+        );
+
+        let mut snap_other_res = snap.clone();
+        snap_other_res.equipped_items.insert(
+            "Boots".to_string(),
+            EquippedItem {
+                slot: GearSlot::Boots,
+                item_class: "Boots".to_string(),
+                rarity: ItemRarity::Rare,
+                name: "Storm Stride".to_string(),
+                base_type: "Iron Greaves".to_string(),
+                item_level: Some(30),
+                quality: None,
+                sockets: None,
+                requirements: Vec::new(),
+                implicits: Vec::new(),
+                explicits: vec!["+35% to Cold Resistance".to_string()],
+                runes_and_enchants: Vec::new(),
+                raw_text: None,
+                source: DataSource::Clipboard,
+                captured_at: Utc::now(),
+            },
+        );
+        assert_ne!(
+            fp2,
+            compute_eval_fingerprint(&cand, &snap_other_res, &ledger, "pt-BR"),
+            "equipping resistance gear in another slot must invalidate eval cache"
+        );
+
+        let mut snap_charm_cap = snap.clone();
+        snap_charm_cap
+            .equipped_items
+            .get_mut("Belt")
+            .unwrap()
+            .explicits
+            .push("+1 Charm Slot".to_string());
+        let ring_cand = CapturedStashItem {
+            slot: GearSlot::Ring1,
+            item_class: "Rings".to_string(),
+            ..cand.clone()
+        };
+        assert_ne!(
+            compute_eval_fingerprint(&ring_cand, &snap, &ledger, "pt-BR"),
+            compute_eval_fingerprint(&ring_cand, &snap_charm_cap, &ledger, "pt-BR"),
+            "upgrading belt charm_slot_capacity must invalidate eval cache"
+        );
+
+        let mut snap_gems = snap.clone();
+        snap_gems.captured_gems.push(crate::models::CapturedGem {
+            id: "gem-1".to_string(),
+            name: "Entangle".to_string(),
+            kind: "active".to_string(),
+            item_class: "Skill Gems".to_string(),
+            level: Some(12),
+            quality: None,
+            tags: Vec::new(),
+            cost: None,
+            cast_time: None,
+            requirements: Vec::new(),
+            mods: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: Utc::now(),
+        });
+        assert_ne!(
+            fp2,
+            compute_eval_fingerprint(&cand, &snap_gems, &ledger, "pt-BR"),
+            "changing captured_gems must invalidate eval cache"
+        );
+    }
+
+    #[test]
+    fn multi_charm_jewel_sockets_holding_and_5min_triage_expiry_work_end_to_end() {
+        use crate::ledger::{
+            hold_triage_drop, prune_expired_triage_items, push_triage_drop, DropVerdict,
+            EvaluatedDrop, TRIAGE_AUTO_HIDE_SECS,
+        };
+        use crate::models::{CapturedStashItem, DataSource, EquippedItem, PassiveNodeEntry};
+        use chrono::{Duration, Utc};
+
+        let mut snap = LiveCharacterSnapshot::default();
+        snap.allocated_passives.insert(
+            "jewel_slot2013".to_string(),
+            PassiveNodeEntry {
+                id: "jewel_slot2013".to_string(),
+                name: "Encaixe de [Jewel|Joia]".to_string(),
+                is_ascendancy: false,
+                allocated_at: None,
+            },
+        );
+        snap.equipped_items.insert(
+            "Belt".to_string(),
+            EquippedItem {
+                slot: GearSlot::Belt,
+                item_class: "Cintos".to_string(),
+                rarity: ItemRarity::Rare,
+                name: "Cinto de Couro".to_string(),
+                base_type: "Cinto".to_string(),
+                item_level: Some(35),
+                quality: None,
+                sockets: None,
+                requirements: Vec::new(),
+                implicits: vec!["Tem 3 espaços de patuá".to_string()],
+                explicits: Vec::new(),
+                runes_and_enchants: Vec::new(),
+                raw_text: None,
+                source: DataSource::Clipboard,
+                captured_at: Utc::now(),
+            },
+        );
+        assert_eq!(snap.charm_slot_capacity(), 3);
+
+        // Copying 3 distinct charms fills Charm, Charm2, Charm3 automatically!
+        for (idx, name) in ["Patuá de Safira", "Patuá de Rubi", "Patuá de Topázio"]
+            .iter()
+            .enumerate()
+        {
+            let charm = EquippedItem {
+                slot: GearSlot::Charm,
+                item_class: "Patuás".to_string(),
+                rarity: ItemRarity::Magic,
+                name: (*name).to_string(),
+                base_type: (*name).to_string(),
+                item_level: Some(20),
+                quality: None,
+                sockets: None,
+                requirements: Vec::new(),
+                implicits: Vec::new(),
+                explicits: Vec::new(),
+                runes_and_enchants: Vec::new(),
+                raw_text: None,
+                source: DataSource::Clipboard,
+                captured_at: Utc::now(),
+            };
+            let placed = CoreState::place_equipped_item(&mut snap, charm, None);
+            let expected = match idx {
+                0 => "Charm",
+                1 => "Charm2",
+                _ => "Charm3",
+            };
+            assert_eq!(placed, expected);
+        }
+        assert_eq!(snap.equipped_items.len(), 4); // Belt + 3 Charms
+
+        // Copying a Jewel places it cleanly into allocated jewel_slot2013
+        let jewel = EquippedItem {
+            slot: GearSlot::Jewel,
+            item_class: "Jewels".to_string(),
+            rarity: ItemRarity::Rare,
+            name: "Emerald Heart".to_string(),
+            base_type: "Sapphire".to_string(),
+            item_level: Some(32),
+            quality: None,
+            sockets: None,
+            requirements: Vec::new(),
+            implicits: Vec::new(),
+            explicits: vec!["+12% to Lightning Resistance".to_string()],
+            runes_and_enchants: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: Utc::now(),
+        };
+        let jkey = CoreState::place_equipped_item(&mut snap, jewel, None);
+        assert_eq!(jkey, "Jewel:jewel_slot2013");
+        assert_eq!(summarize_gear_stats(&snap).lightning_res_gear_total, 12);
+
+        // Hold (`Segurar`) preserves item indefinitely while untouched triage auto-hides after 5 min
+        let mut ledger = CharacterLedger::new("JoaoPster");
+        let now = Utc::now();
+        let make_drop = |id: &str, age_secs: i64| EvaluatedDrop {
+            id: id.to_string(),
+            item: CapturedStashItem {
+                id: format!("it-{id}"),
+                category: "equipment".to_string(),
+                slot: GearSlot::Ring1,
+                item_class: "Rings".to_string(),
+                rarity: ItemRarity::Rare,
+                name: format!("Ring {id}"),
+                base_type: "Gold Ring".to_string(),
+                item_level: Some(30),
+                quality: None,
+                sockets: None,
+                requirements: Vec::new(),
+                implicits: Vec::new(),
+                explicits: vec![format!("+{age_secs} Life")],
+                runes_and_enchants: Vec::new(),
+                raw_text: None,
+                source: DataSource::Clipboard,
+                captured_at: now - Duration::seconds(age_secs),
+            },
+            verdict: DropVerdict::Keep,
+            score: 75,
+            headline: "Solid".to_string(),
+            comparison: Vec::new(),
+            reasoning: "Test".to_string(),
+            equipped_item_name: None,
+            evaluated_by: "Test".to_string(),
+            evaluated_at: now - Duration::seconds(age_secs),
+            from_cache: false,
+        };
+        push_triage_drop(&mut ledger, make_drop("hold-me", 10));
+        push_triage_drop(
+            &mut ledger,
+            make_drop("old-drop", TRIAGE_AUTO_HIDE_SECS + 30),
+        );
+        push_triage_drop(&mut ledger, make_drop("fresh-drop", 20));
+        assert!(hold_triage_drop(&mut ledger, "hold-me").is_some());
+        assert_eq!(ledger.held_items.len(), 1);
+        assert_eq!(ledger.triage_items.len(), 1);
+        assert_eq!(ledger.triage_items[0].id, "fresh-drop");
+
+        // Advance time by 10 minutes: fresh-drop auto-hides, held_items remains intact!
+        let removed = prune_expired_triage_items(&mut ledger, now + Duration::seconds(600));
+        assert_eq!(removed, 1);
+        assert!(ledger.triage_items.is_empty());
+        assert_eq!(ledger.held_items.len(), 1);
+        assert_eq!(ledger.held_items[0].id, "hold-me");
+    }
+
+    #[test]
+    fn belt_additive_charm_slots_and_capacity_bounded_placement() {
+        use crate::models::{DataSource, EquippedItem};
+        use chrono::Utc;
+
+        let make_belt = |implicits: Vec<&str>, explicits: Vec<&str>| EquippedItem {
+            slot: GearSlot::Belt,
+            item_class: "Belts".to_string(),
+            rarity: ItemRarity::Rare,
+            name: "Test Belt".to_string(),
+            base_type: "Fine Belt".to_string(),
+            item_level: Some(50),
+            quality: None,
+            sockets: None,
+            requirements: Vec::new(),
+            implicits: implicits.into_iter().map(String::from).collect(),
+            explicits: explicits.into_iter().map(String::from).collect(),
+            runes_and_enchants: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: Utc::now(),
+        };
+        let make_charm = |name: &str| EquippedItem {
+            slot: GearSlot::Charm,
+            item_class: "Charms".to_string(),
+            rarity: ItemRarity::Magic,
+            name: name.to_string(),
+            base_type: name.to_string(),
+            item_level: Some(20),
+            quality: None,
+            sockets: None,
+            requirements: Vec::new(),
+            implicits: Vec::new(),
+            explicits: Vec::new(),
+            runes_and_enchants: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: Utc::now(),
+        };
+
+        // 1-slot belt: replacing a charm must overwrite `Charm` instead of spawning phantom `Charm2`
+        let mut snap1 = LiveCharacterSnapshot::default();
+        snap1.equipped_items.insert(
+            "Belt".to_string(),
+            make_belt(vec!["Has 1 Charm Slot"], vec![]),
+        );
+        assert_eq!(snap1.charm_slot_capacity(), 1);
+        assert_eq!(
+            CoreState::place_equipped_item(&mut snap1, make_charm("Thawing Charm"), None),
+            "Charm"
+        );
+        assert_eq!(
+            CoreState::place_equipped_item(&mut snap1, make_charm("Ruby Charm"), None),
+            "Charm"
+        );
+        assert!(!snap1.equipped_items.contains_key("Charm2"));
+        assert_eq!(snap1.equipped_items["Charm"].name, "Ruby Charm");
+
+        // Rare belt with base 1 + explicit `+1 Charm Slot` = capacity 2
+        let mut snap2 = LiveCharacterSnapshot::default();
+        snap2.equipped_items.insert(
+            "Belt".to_string(),
+            make_belt(vec!["Has 1 Charm Slot"], vec!["+1 Charm Slot"]),
+        );
+        assert_eq!(snap2.charm_slot_capacity(), 2);
+        assert_eq!(
+            CoreState::place_equipped_item(&mut snap2, make_charm("Ruby Charm"), None),
+            "Charm"
+        );
+        assert_eq!(
+            CoreState::place_equipped_item(&mut snap2, make_charm("Sapphire Charm"), None),
+            "Charm2"
+        );
+        // 3rd distinct charm wraps back to Charm and must NOT create phantom Charm3
+        assert_eq!(
+            CoreState::place_equipped_item(&mut snap2, make_charm("Topaz Charm"), None),
+            "Charm"
+        );
+        assert!(!snap2.equipped_items.contains_key("Charm3"));
+
+        // PT-BR belt with base 1 + explicit `+2(1-2) Espaços de Patuá` = capacity 3
+        let mut snap3 = LiveCharacterSnapshot::default();
+        snap3.equipped_items.insert(
+            "Belt".to_string(),
+            make_belt(
+                vec!["Tem 1 Espaço de Patuá"],
+                vec!["+2(1-2) Espaços de Patuá"],
+            ),
+        );
+        assert_eq!(snap3.charm_slot_capacity(), 3);
+    }
+
+    #[test]
+    fn agy_shared_server_status_parser_rejects_negated_states() {
+        use crate::ai::parse_agy_server_status_running;
+
+        assert!(!parse_agy_server_status_running("Server is not running\n"));
+        assert!(!parse_agy_server_status_running("Status: NOT RUNNING"));
+        assert!(!parse_agy_server_status_running("agy server: stopped"));
+        assert!(!parse_agy_server_status_running("Status: inactive (dead)"));
+        assert!(!parse_agy_server_status_running(""));
+        assert!(parse_agy_server_status_running(
+            "Antigravity server is running on port 44123"
+        ));
+        assert!(parse_agy_server_status_running("Status: active"));
+    }
+
+    #[tokio::test]
+    async fn evaluate_stash_item_cleans_up_pending_triage_on_cancellation_and_closed_pool() {
+        use crate::models::{CapturedStashItem, DataSource, DiscoveredPaths};
+        use chrono::Utc;
+        use std::sync::Arc;
+
+        let dir = tempdir().unwrap();
+        let paths = DiscoveredPaths {
+            snapshot_file_path: dir.path().join("snapshot.json").to_string_lossy().into(),
+            ledger_file_path: dir.path().join("ledger.json").to_string_lossy().into(),
+            ai_config_path: dir.path().join("ai-config.json").to_string_lossy().into(),
+            eval_cache_path: dir.path().join("eval-cache.json").to_string_lossy().into(),
+            skilltree_cache_path: dir.path().join("tree.json").to_string_lossy().into(),
+            ..Default::default()
+        };
+        let core = CoreState::new(
+            LiveCharacterSnapshot::default(),
+            paths,
+            "http://127.0.0.1:48721".to_string(),
+            "loopback".to_string(),
+        );
+
+        let make_cand = |id: &str| CapturedStashItem {
+            id: id.to_string(),
+            category: "equipment".to_string(),
+            slot: GearSlot::Ring1,
+            item_class: "Rings".to_string(),
+            rarity: ItemRarity::Rare,
+            name: "Transient Band".to_string(),
+            base_type: "Iron Ring".to_string(),
+            item_level: Some(25),
+            quality: None,
+            sockets: None,
+            requirements: Vec::new(),
+            implicits: Vec::new(),
+            explicits: vec!["+40 to maximum Life".to_string()],
+            runes_and_enchants: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: Utc::now(),
+        };
+
+        // Hold all semaphore permits so evaluate_stash_item parks right after inserting pending_triage
+        let held_permits = core
+            .triage_semaphore()
+            .acquire_many(3)
+            .await
+            .expect("semaphore open");
+
+        let core_task = Arc::clone(&core);
+        let item = make_cand("cancel-me");
+        let handle = tokio::spawn(async move { core_task.evaluate_stash_item(item).await });
+
+        let mut appeared = false;
+        for _ in 0..40 {
+            if !core.pending_triage.read().await.is_empty() {
+                appeared = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(appeared, "pending_triage entry should appear while parked");
+
+        // Cancel the task mid-flight: RAII drop guard must remove the pending entry
+        handle.abort();
+        let _ = handle.await;
+        assert!(
+            core.pending_triage.read().await.is_empty(),
+            "cancelling evaluate_stash_item mid-flight must not leak pending_triage entries"
+        );
+
+        // Closing the semaphore returns an error AND leaves pending_triage clean
+        drop(held_permits);
+        core.triage_semaphore().close();
+        let err = core
+            .evaluate_stash_item(make_cand("closed-pool"))
+            .await
+            .expect_err("closed triage semaphore should fail");
+        assert!(err.to_string().contains("closed"));
+        assert!(
+            core.pending_triage.read().await.is_empty(),
+            "semaphore acquire error must not leak pending_triage entries"
+        );
+    }
+
+    #[test]
+    fn vision_scan_prompt_includes_equipped_gear_jewels_and_multi_slot_labels() {
+        use crate::ai::{build_vision_scan_user_prompt, equipped_context_and_label};
+        use crate::models::{DataSource, EquippedItem};
+        use chrono::Utc;
+
+        let make_eq = |slot: GearSlot, name: &str, mods: Vec<&str>| EquippedItem {
+            slot,
+            item_class: "Item".to_string(),
+            rarity: ItemRarity::Rare,
+            name: name.to_string(),
+            base_type: "Base".to_string(),
+            item_level: Some(40),
+            quality: None,
+            sockets: None,
+            requirements: Vec::new(),
+            implicits: Vec::new(),
+            explicits: mods.into_iter().map(String::from).collect(),
+            runes_and_enchants: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: Utc::now(),
+        };
+
+        let mut snap = LiveCharacterSnapshot::default();
+        snap.equipped_items.insert(
+            "Ring1".to_string(),
+            make_eq(GearSlot::Ring1, "Bramble Band", vec!["+60 to maximum Life"]),
+        );
+        snap.equipped_items.insert(
+            "Ring2".to_string(),
+            make_eq(
+                GearSlot::Ring2,
+                "Storm Loop",
+                vec!["+30% to Lightning Resistance"],
+            ),
+        );
+        snap.equipped_items.insert(
+            "Charm".to_string(),
+            make_eq(GearSlot::Charm, "Thawing Charm", vec!["Freeze Immunity"]),
+        );
+        snap.equipped_items.insert(
+            "Charm2".to_string(),
+            make_eq(GearSlot::Charm2, "Stone Charm", vec!["Stun Immunity"]),
+        );
+        snap.socketed_jewels.insert(
+            "jewel_slot2013".to_string(),
+            make_eq(GearSlot::Jewel, "Viper Heart", vec!["+12% Spell Damage"]),
+        );
+        let ledger = CharacterLedger::new("JoaoPster");
+
+        let prompt_str = build_vision_scan_user_prompt(&snap, &ledger);
+        let parsed: serde_json::Value = serde_json::from_str(&prompt_str).unwrap();
+        assert!(parsed.get("rubric").is_some());
+        assert_eq!(parsed["equipped_items"]["Ring1"]["name"], "Bramble Band");
+        assert_eq!(parsed["equipped_items"]["Ring2"]["name"], "Storm Loop");
+        assert_eq!(parsed["equipped_items"]["Charm2"]["name"], "Stone Charm");
+        assert_eq!(
+            parsed["socketed_jewels"]["jewel_slot2013"]["name"],
+            "Viper Heart"
+        );
+
+        let (_, ring_lbl) = equipped_context_and_label(&snap, &GearSlot::Ring1);
+        assert_eq!(ring_lbl.as_deref(), Some("Bramble Band / Storm Loop"));
+        let (_, charm_lbl) = equipped_context_and_label(&snap, &GearSlot::Charm2);
+        assert_eq!(charm_lbl.as_deref(), Some("Thawing Charm / Stone Charm"));
+        let (_, jewel_lbl) = equipped_context_and_label(&snap, &GearSlot::Jewel);
+        assert_eq!(jewel_lbl.as_deref(), Some("Viper Heart"));
+    }
+
+    #[test]
+    fn skilltree_rejects_ascendancy_when_pre_ascendancy_and_checks_unlock_constraints_in_cleanup() {
+        use crate::models::PassiveNodeEntry;
+        use crate::skilltree::SkillTreeGraph;
+
+        let tree = SkillTreeGraph::load_bundled();
+
+        // Pre-ascendancy Druid (preferred_asc == None)
+        let mut pre_asc_snap = LiveCharacterSnapshot::default();
+        pre_asc_snap.character.class_or_ascendancy = Some("Druid".to_string());
+        pre_asc_snap.allocated_passives.insert(
+            "physical62".to_string(),
+            PassiveNodeEntry {
+                id: "physical62".to_string(),
+                name: "Crescimento Sem Limites".to_string(),
+                is_ascendancy: false,
+                allocated_at: None,
+            },
+        );
+
+        let asc_node = tree
+            .get_by_id("AscendancyDruid1Notable8")
+            .expect("Forced Outcome exists");
+        let asc_rec = PassiveRecommendation {
+            id: asc_node.id.clone(),
+            name_pt: asc_node.n.clone(),
+            name_en: asc_node.n.clone(),
+            kind: "ascendancy".to_string(),
+            reason: "Should be rejected pre-ascendancy".to_string(),
+            priority: 1,
+            completed: false,
+            hop_cost: None,
+            path_steps: Vec::new(),
+            stats: asc_node.s.clone(),
+        };
+
+        assert!(
+            tree.roadmap_needs_cleanup(std::slice::from_ref(&asc_rec), &pre_asc_snap, &[]),
+            "pre-ascendancy character must flag ascendancy roadmap entries for cleanup"
+        );
+        let validated_pre = tree.validate_recommendations(vec![asc_rec], &pre_asc_snap, &[], 0);
+        assert!(
+            validated_pre.is_empty(),
+            "validate_recommendations must reject ascendancy nodes when preferred_asc is None"
+        );
+
+        // Oracle after respec (The Unseen Path NOT allocated)
+        let mut oracle_snap = LiveCharacterSnapshot::default();
+        oracle_snap.character.class_or_ascendancy = Some("Oracle".to_string());
+        oracle_snap.allocated_passives.insert(
+            "AscendancyDruid1Notable7".to_string(),
+            PassiveNodeEntry {
+                id: "AscendancyDruid1Notable7".to_string(),
+                name: "The Lesser Harm".to_string(),
+                is_ascendancy: true,
+                allocated_at: None,
+            },
+        );
+        let hidden_node = tree
+            .get_by_id("oracle_rust_king8")
+            .expect("oracle_rust_king8 exists");
+        let hidden_rec = PassiveRecommendation {
+            id: hidden_node.id.clone(),
+            name_pt: hidden_node.n.clone(),
+            name_en: hidden_node.n.clone(),
+            kind: "notable".to_string(),
+            reason: "Hidden Oracle node".to_string(),
+            priority: 1,
+            completed: false,
+            hop_cost: None,
+            path_steps: Vec::new(),
+            stats: hidden_node.s.clone(),
+        };
+
+        assert!(
+            tree.roadmap_needs_cleanup(std::slice::from_ref(&hidden_rec), &oracle_snap, &[]),
+            "locked unlockConstraint node must trigger cleanup when prerequisite is not allocated or planned"
+        );
+        let planned = vec!["AscendancyDruid1Notable2".to_string()];
+        assert!(
+            !tree.roadmap_needs_cleanup(&[hidden_rec], &oracle_snap, &planned),
+            "hidden node unlocked by a persisted planned passive must not trigger spurious cleanup"
+        );
+    }
+
+    #[tokio::test]
+    async fn choose_passive_persists_planned_ids_respects_reanalyze_false_and_caps_decisions() {
+        use crate::ledger::MAX_DECISIONS;
+        use crate::models::PassiveNodeEntry;
+        use crate::skilltree::SkillTreeGraph;
+        use std::sync::Arc;
+
+        let dir = tempdir().unwrap();
+        let paths = DiscoveredPaths {
+            snapshot_file_path: dir.path().join("snapshot.json").to_string_lossy().into(),
+            ledger_file_path: dir.path().join("ledger.json").to_string_lossy().into(),
+            ai_config_path: dir.path().join("ai-config.json").to_string_lossy().into(),
+            eval_cache_path: dir.path().join("eval-cache.json").to_string_lossy().into(),
+            skilltree_cache_path: dir.path().join("tree.json").to_string_lossy().into(),
+            ..Default::default()
+        };
+
+        let mut snap = LiveCharacterSnapshot::default();
+        snap.character.character_name = Some("JoaoPster".to_string());
+        snap.character.class_or_ascendancy = Some("Oracle".to_string());
+        for (id, name, asc) in [
+            ("AscendancyDruid1Notable7", "The Lesser Harm", true),
+            ("physical62", "Unbound Growth", false),
+            ("physical67", "Return to Nature", false),
+        ] {
+            snap.allocated_passives.insert(
+                id.to_string(),
+                PassiveNodeEntry {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    is_ascendancy: asc,
+                    allocated_at: None,
+                },
+            );
+        }
+
+        let core = CoreState::new(
+            snap.clone(),
+            paths,
+            "http://127.0.0.1:48721".to_string(),
+            "loopback".to_string(),
+        );
+        // Ensure AI is unconfigured so choose with reanalyze=true uses deterministic offline frontier
+        {
+            let mut cfg = core.ai_config.write().await;
+            cfg.provider = AiProviderKind::GeminiApi;
+            cfg.gemini_api_key.clear();
+        }
+
+        let tree = SkillTreeGraph::load_bundled();
+        let forced = tree.get_by_id("AscendancyDruid1Notable8").unwrap();
+        let unseen = tree.get_by_id("AscendancyDruid1Notable2").unwrap();
+        {
+            let mut store = core.ledger_store.write().await;
+            let ledger = store.get_or_create_mut("JoaoPster");
+            ledger.passive_roadmap = vec![
+                PassiveRecommendation {
+                    id: forced.id.clone(),
+                    name_pt: forced.n.clone(),
+                    name_en: forced.n.clone(),
+                    kind: "ascendancy".to_string(),
+                    reason: "First target".to_string(),
+                    priority: 1,
+                    completed: false,
+                    hop_cost: Some(2),
+                    path_steps: Vec::new(),
+                    stats: forced.s.clone(),
+                },
+                PassiveRecommendation {
+                    id: unseen.id.clone(),
+                    name_pt: unseen.n.clone(),
+                    name_en: unseen.n.clone(),
+                    kind: "ascendancy".to_string(),
+                    reason: "Second target".to_string(),
+                    priority: 2,
+                    completed: false,
+                    hop_cost: Some(2),
+                    path_steps: Vec::new(),
+                    stats: unseen.s.clone(),
+                },
+            ];
+        }
+
+        let app = build_router(Arc::clone(&core));
+
+        // 1. reanalyze: false must preserve roadmap without overwriting with offline frontier
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ledger/passive/AscendancyDruid1Notable8/choose")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"reanalyze":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let roadmap = json["ledger"]["passive_roadmap"].as_array().unwrap();
+        assert_eq!(
+            roadmap.len(),
+            2,
+            "reanalyze: false must preserve existing roadmap entries"
+        );
+        assert_eq!(roadmap[0]["id"], "AscendancyDruid1Notable8");
+        assert_eq!(roadmap[0]["completed"], true);
+        assert_eq!(roadmap[1]["id"], "AscendancyDruid1Notable2");
+        assert_eq!(roadmap[1]["completed"], false);
+        assert_eq!(
+            json["ledger"]["planned_passive_ids"],
+            serde_json::json!(["AscendancyDruid1Notable8"])
+        );
+
+        // 2. Choosing a second passive with reanalyze: true keeps BOTH in planned_passive_ids
+        //    and never re-recommends the first chosen passive
+        let resp2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ledger/passive/AscendancyDruid1Notable2/choose")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"reanalyze":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        let body2 = axum::body::to_bytes(resp2.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let json2: serde_json::Value = serde_json::from_slice(&body2).unwrap();
+        assert_eq!(
+            json2["ledger"]["planned_passive_ids"],
+            serde_json::json!(["AscendancyDruid1Notable8", "AscendancyDruid1Notable2"])
+        );
+        let new_roadmap = json2["ledger"]["passive_roadmap"].as_array().unwrap();
+        assert!(
+            !new_roadmap
+                .iter()
+                .any(|r| r["id"] == "AscendancyDruid1Notable8"
+                    || r["id"] == "AscendancyDruid1Notable2"),
+            "previously chosen unallocated passives must not reappear in refreshed roadmap"
+        );
+
+        // 3. Reconciling once the first passive is allocated in Client.txt prunes only that ID
+        {
+            let mut s = core.snapshot.write().await;
+            s.allocated_passives.insert(
+                "AscendancyDruid1Notable8".to_string(),
+                PassiveNodeEntry {
+                    id: "AscendancyDruid1Notable8".to_string(),
+                    name: "Forced Outcome".to_string(),
+                    is_ascendancy: true,
+                    allocated_at: None,
+                },
+            );
+        }
+        let reconciled = core.active_ledger().await;
+        assert_eq!(
+            reconciled.planned_passive_ids,
+            vec!["AscendancyDruid1Notable2".to_string()]
+        );
+
+        // 4. Repeated choices cap ledger.decisions to MAX_DECISIONS
+        for i in 0..(MAX_DECISIONS + 5) {
+            let r = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/ledger/passive/custom_node_{i}/choose"))
+                        .header("host", "127.0.0.1:48721")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"reanalyze":false}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+        }
+        let capped = core.active_ledger().await;
+        assert_eq!(capped.decisions.len(), MAX_DECISIONS);
+    }
+
+    #[test]
+    fn drop_eval_patch_strips_unvalidated_passive_roadmap() {
+        use crate::api::apply_drop_eval_patch;
+
+        let snap = LiveCharacterSnapshot::default();
+        let mut ledger = CharacterLedger::new("JoaoPster");
+        let existing = PassiveRecommendation {
+            id: "AscendancyDruid1Notable8".to_string(),
+            name_pt: "Resultado Imposto".to_string(),
+            name_en: "Forced Outcome".to_string(),
+            kind: "ascendancy".to_string(),
+            reason: "Existing validated target".to_string(),
+            priority: 1,
+            completed: false,
+            hop_cost: Some(2),
+            path_steps: Vec::new(),
+            stats: Vec::new(),
+        };
+        ledger.passive_roadmap = vec![existing.clone()];
+
+        let patch = LedgerPatch {
+            passive_roadmap: Some(vec![PassiveRecommendation {
+                id: "hallucinated_node_999".to_string(),
+                name_pt: "Fake Node".to_string(),
+                name_en: "Fake Node".to_string(),
+                kind: "notable".to_string(),
+                reason: "Hallucinated by drop triage".to_string(),
+                priority: 1,
+                completed: false,
+                hop_cost: None,
+                path_steps: Vec::new(),
+                stats: Vec::new(),
+            }]),
+            new_decision: Some("Ring upgrade prioritized".to_string()),
+            ..Default::default()
+        };
+
+        apply_drop_eval_patch(&mut ledger, patch, &snap);
+        assert_eq!(
+            ledger.passive_roadmap,
+            vec![existing],
+            "drop evaluation patch must never overwrite the graph-validated passive_roadmap"
+        );
+        assert_eq!(ledger.decisions.len(), 1);
+    }
+
+    #[test]
+    fn strategist_context_and_validation_respect_planned_passive_ids_and_archetype_switch() {
+        use crate::ai::validate_strategist_roadmap_patch;
+        use crate::ledger::build_ai_context_json_with_tree;
+        use crate::models::PassiveNodeEntry;
+        use crate::skilltree::SkillTreeGraph;
+
+        let tree = SkillTreeGraph::load_bundled();
+        let mut snap = LiveCharacterSnapshot::default();
+        snap.character.character_name = Some("JoaoPster".to_string());
+        snap.character.class_or_ascendancy = Some("Oráculo".to_string());
+        for (id, name, asc) in [
+            (
+                "AscendancyDruid1Small7",
+                "Bônus de Dano Crítico em Você",
+                true,
+            ),
+            ("AscendancyDruid1Notable7", "Dos Males, o Menor", true),
+            ("physical62", "Crescimento Sem Limites", false),
+            ("physical67", "Voltar à Natureza", false),
+            ("jewel_slot2013", "Encaixe de [Jewel|Joia]", false),
+        ] {
+            snap.allocated_passives.insert(
+                id.to_string(),
+                PassiveNodeEntry {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    is_ascendancy: asc,
+                    allocated_at: None,
+                },
+            );
+        }
+
+        // Initial archetype lock (from empty archetype) must preserve pre-existing planned passives
+        let mut ledger = CharacterLedger::new("JoaoPster");
+        ledger.planned_passive_ids = vec!["AscendancyDruid1Notable2".to_string()];
+        apply_ledger_patch(
+            &mut ledger,
+            LedgerPatch {
+                archetype: Some("Plant Oracle Druid".to_string()),
+                ..Default::default()
+            },
+            &snap,
+        );
+        assert_eq!(
+            ledger.planned_passive_ids,
+            vec!["AscendancyDruid1Notable2".to_string()],
+            "locking initial archetype must not clear planned_passive_ids"
+        );
+
+        // Same archetype (case/whitespace variation) must also preserve planned_passive_ids
+        apply_ledger_patch(
+            &mut ledger,
+            LedgerPatch {
+                archetype: Some("  plant oracle druid  ".to_string()),
+                ..Default::default()
+            },
+            &snap,
+        );
+        assert_eq!(
+            ledger.planned_passive_ids,
+            vec!["AscendancyDruid1Notable2".to_string()]
+        );
+
+        // Strategist AI context must expose planned_passive_ids, treat them as chosen in the frontier,
+        // exclude them from reachable candidates, and surface unlockConstraint nodes they unlock.
+        let ctx = build_ai_context_json_with_tree(&snap, &ledger, &tree);
+        assert_eq!(
+            ctx["passive_graph"]["planned_passive_ids"],
+            serde_json::json!(["AscendancyDruid1Notable2"])
+        );
+        assert_eq!(
+            ctx["passive_graph"]["unseen_path_unlocked"],
+            serde_json::json!(true)
+        );
+        let reachable_asc = ctx["passive_graph"]["reachable_unallocated_ascendancy"]
+            .as_array()
+            .unwrap();
+        assert!(
+            !reachable_asc
+                .iter()
+                .any(|n| n["node_id"] == "AscendancyDruid1Notable2"),
+            "already-planned passive must be excluded from Strategist reachable candidates"
+        );
+        let reachable_main = ctx["passive_graph"]["reachable_unallocated_main"]
+            .as_array()
+            .unwrap();
+        assert!(
+            reachable_main.iter().any(|n| {
+                n["node_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("oracle_"))
+            }),
+            "unlockConstraint nodes unlocked by planned_passive_ids must appear in Strategist frontier"
+        );
+
+        // Strategist roadmap validation without archetype switch must reject planned passives,
+        // accept unlockConstraint nodes they unlock, and stay clean under active_ledger's cleanup check.
+        let mut chat_patch = LedgerPatch {
+            passive_roadmap: Some(vec![
+                PassiveRecommendation {
+                    id: "AscendancyDruid1Notable2".to_string(),
+                    name_pt: "O Caminho Oculto".to_string(),
+                    name_en: "The Unseen Path".to_string(),
+                    kind: "ascendancy".to_string(),
+                    reason: "Already chosen".to_string(),
+                    priority: 1,
+                    completed: false,
+                    hop_cost: None,
+                    path_steps: Vec::new(),
+                    stats: Vec::new(),
+                },
+                PassiveRecommendation {
+                    id: "oracle_rust_king8".to_string(),
+                    name_pt: "Unquenchable Iron".to_string(),
+                    name_en: "Unquenchable Iron".to_string(),
+                    kind: "notable".to_string(),
+                    reason: "Unlocked by planned The Unseen Path".to_string(),
+                    priority: 2,
+                    completed: false,
+                    hop_cost: None,
+                    path_steps: Vec::new(),
+                    stats: Vec::new(),
+                },
+                PassiveRecommendation {
+                    id: "AscendancyDruid1Notable8".to_string(),
+                    name_pt: "Resultado Imposto".to_string(),
+                    name_en: "Forced Outcome".to_string(),
+                    kind: "ascendancy".to_string(),
+                    reason: "Guaranteed crits".to_string(),
+                    priority: 3,
+                    completed: false,
+                    hop_cost: None,
+                    path_steps: Vec::new(),
+                    stats: Vec::new(),
+                },
+            ]),
+            ..Default::default()
+        };
+        validate_strategist_roadmap_patch(&mut chat_patch, &snap, &ledger, &tree);
+        apply_ledger_patch(&mut ledger, chat_patch, &snap);
+
+        assert!(
+            !ledger
+                .passive_roadmap
+                .iter()
+                .any(|r| r.id == "AscendancyDruid1Notable2"),
+            "Strategist validation must reject already-planned passive"
+        );
+        assert!(
+            ledger
+                .passive_roadmap
+                .iter()
+                .any(|r| r.id == "oracle_rust_king8"),
+            "Strategist validation must accept unlockConstraint node unlocked by planned_passive_ids"
+        );
+        assert!(
+            !tree.roadmap_needs_cleanup(
+                &ledger.passive_roadmap,
+                &snap,
+                &ledger.planned_passive_ids
+            ),
+            "validated Strategist roadmap must not be stripped later by active_ledger()"
+        );
+
+        // Switching to a different archetype must clear old planned_passive_ids and allow
+        // previously planned (still unallocated) nodes back into the new build's roadmap.
+        let mut switch_patch = LedgerPatch {
+            archetype: Some("Shapeshift Bear Druid".to_string()),
+            passive_roadmap: Some(vec![
+                PassiveRecommendation {
+                    id: "AscendancyDruid1Notable2".to_string(),
+                    name_pt: "O Caminho Oculto".to_string(),
+                    name_en: "The Unseen Path".to_string(),
+                    kind: "ascendancy".to_string(),
+                    reason: "Re-evaluated for new build".to_string(),
+                    priority: 1,
+                    completed: false,
+                    hop_cost: None,
+                    path_steps: Vec::new(),
+                    stats: Vec::new(),
+                },
+                PassiveRecommendation {
+                    id: "oracle_rust_king8".to_string(),
+                    name_pt: "Unquenchable Iron".to_string(),
+                    name_en: "Unquenchable Iron".to_string(),
+                    kind: "notable".to_string(),
+                    reason: "Should be dropped once old planned unlock is cleared".to_string(),
+                    priority: 2,
+                    completed: false,
+                    hop_cost: None,
+                    path_steps: Vec::new(),
+                    stats: Vec::new(),
+                },
+            ]),
+            ..Default::default()
+        };
+        validate_strategist_roadmap_patch(&mut switch_patch, &snap, &ledger, &tree);
+        apply_ledger_patch(&mut ledger, switch_patch, &snap);
+
+        assert_eq!(ledger.archetype, "Shapeshift Bear Druid");
+        assert!(
+            ledger.planned_passive_ids.is_empty(),
+            "switching build archetype must clear planned_passive_ids from the old build"
+        );
+        assert!(
+            ledger
+                .passive_roadmap
+                .iter()
+                .any(|r| r.id == "AscendancyDruid1Notable2" && !r.completed),
+            "old planned passive must no longer be blacklisted after archetype switch"
+        );
+        assert!(
+            !ledger
+                .passive_roadmap
+                .iter()
+                .any(|r| r.id == "oracle_rust_king8"),
+            "hidden unlockConstraint node must be rejected when old planned unlock is cleared"
+        );
+        assert!(
+            !tree.roadmap_needs_cleanup(
+                &ledger.passive_roadmap,
+                &snap,
+                &ledger.planned_passive_ids
+            ),
+            "post-switch roadmap must be consistent with cleared planned_passive_ids"
+        );
     }
 }

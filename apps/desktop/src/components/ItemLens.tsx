@@ -6,6 +6,7 @@ import { SlotRpgIcon } from './RpgIcons';
 interface ItemLensProps {
   lang: Language;
   slot: GearSlot;
+  customTitle?: string;
   item?: EquippedItem;
   busy: boolean;
   asPopover?: boolean;
@@ -21,6 +22,7 @@ interface ItemLensProps {
 export function ItemLens({
   lang,
   slot,
+  customTitle,
   item,
   busy,
   asPopover = false,
@@ -30,7 +32,7 @@ export function ItemLens({
 }: ItemLensProps) {
   const t = COPY[lang];
   const meta = SLOT_LABELS[slot];
-  const slotTitle = lang === 'en' ? meta.en : meta.pt;
+  const slotTitle = customTitle ?? (lang === 'en' ? meta.en : meta.pt);
   const rarClass = item ? `rar-${item.rarity.toLowerCase()}` : 'rar-empty';
   const socketCount = item?.sockets
     ? item.sockets

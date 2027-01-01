@@ -15,7 +15,9 @@ export const SLOT_LABELS: Record<GearSlot, { en: string; pt: string; shortPt: st
   Belt: { en: 'Belt', pt: 'Cinto', shortPt: 'Cinto', shortEn: 'Belt' },
   LifeFlask: { en: 'Life Flask', pt: 'Frasco Vida', shortPt: 'Vida', shortEn: 'Life' },
   ManaFlask: { en: 'Mana Flask', pt: 'Frasco Mana', shortPt: 'Mana', shortEn: 'Mana' },
-  Charm: { en: 'Charm', pt: 'Patuá', shortPt: 'Patuá', shortEn: 'Charm' },
+  Charm: { en: 'Charm I', pt: 'Patuá I', shortPt: 'Patuá I', shortEn: 'Charm I' },
+  Charm2: { en: 'Charm II', pt: 'Patuá II', shortPt: 'Patuá II', shortEn: 'Charm II' },
+  Charm3: { en: 'Charm III', pt: 'Patuá III', shortPt: 'Patuá III', shortEn: 'Charm III' },
   Jewel: { en: 'Jewel', pt: 'Joia', shortPt: 'Joia', shortEn: 'Jewel' },
   Unknown: { en: 'Item', pt: 'Item', shortPt: 'Item', shortEn: 'Item' },
 };
@@ -40,12 +42,16 @@ export interface CopyBundle {
     noCharHint: string;
     modeEquip: string;
     modeEval: string;
+    updateGear: string;
+    updateGearDone: string;
+    updateGearBanner: string;
     ctrlCOn: string;
     ctrlCOff: string;
     scan: string;
     scanning: string;
     paste: string;
     tabTriage: string;
+    tabHeld: string;
     tabRoute: string;
     tabGems: string;
     inspectBack: string;
@@ -57,8 +63,15 @@ export interface CopyBundle {
     noGems: string;
     noRoute: string;
     noTriage: string;
+    noHeld: string;
     equipDrop: string;
+    holdDrop: string;
     dismiss: string;
+    cacheHit: string;
+    analyzingCount: string;
+    autoHideNote: string;
+    jewelSocketsLabel: string;
+    addCharm: string;
     showMods: string;
     hideMods: string;
     vsEquipped: string;
@@ -114,6 +127,13 @@ export interface CopyBundle {
     ascendancy: string;
     allocated: string;
     nextUp: string;
+    chooseNext: string;
+    reanalyzing: string;
+    reanalyzeBtn: string;
+    ptsAway: string;
+    jewelSockets: string;
+    emptySocket: string;
+    socketJewelBtn: string;
     quest: string;
     respecs: string;
     exportBuild: string;
@@ -168,6 +188,7 @@ export interface CopyBundle {
     apiKeySaved: string;
     modelLabel: string;
     modelPlaceholder: string;
+    triageModelPlaceholder: string;
     signIn: string;
     save: string;
     test: string;
@@ -178,6 +199,15 @@ export interface CopyBundle {
     closeOverlay: string;
     openSecond: string;
     closeSecond: string;
+    gnomeBridgeTitle: string;
+    gnomeBridgeActive: string;
+    gnomeBridgeRelogin: string;
+    gnomeBridgeInstall: string;
+    cacheTitle: string;
+    cacheClear: string;
+    treeTitle: string;
+    treeRefresh: string;
+    ctrlCListenerLabel: string;
     exportBuild: string;
     copyJson: string;
     tosBadge: string;
@@ -201,6 +231,11 @@ export interface CopyBundle {
     copiedJson: string;
     exported: string;
     equipped: string;
+    held: string;
+    cacheCleared: string;
+    treeRefreshed: string;
+    gnomeInstalled: string;
+    passiveReanalyzed: string;
     providerSaved: string;
     ctrlCOn: string;
     ctrlCOff: string;
@@ -229,12 +264,16 @@ export const COPY: Record<Language, CopyBundle> = {
       noCharHint: 'Entre no PoE 2 ou clique em Sincronizar.',
       modeEquip: 'Equipar',
       modeEval: 'Avaliar',
+      updateGear: 'Atualizar Equipamentos',
+      updateGearDone: 'Concluir',
+      updateGearBanner: 'Modo Atualização ativo — dê Ctrl+C nos seus itens equipados, patuás e joias no jogo.',
       ctrlCOn: 'Ctrl+C Ativo',
       ctrlCOff: 'Ouvir Ctrl+C',
       scan: 'Scan',
       scanning: 'Lendo...',
       paste: 'Colar',
       tabTriage: 'Triagem',
+      tabHeld: 'Segurados',
       tabRoute: 'Rota',
       tabGems: 'Gemas',
       inspectBack: 'Voltar',
@@ -245,9 +284,16 @@ export const COPY: Record<Language, CopyBundle> = {
       sockets: 'Encaixes',
       noGems: 'Dê Ctrl+C em suas gemas no PoE 2.',
       noRoute: 'Defina sua build no Estrategista.',
-      noTriage: 'Dê Ctrl+C em um drop ou aperte Scan para avaliar.',
+      noTriage: 'Dê Ctrl+C em quantos drops quiser no jogo — eles entram aqui em paralelo.',
+      noHeld: 'Clique em "Segurar" na Triagem para guardar itens aqui sem expirar.',
       equipDrop: 'Equipar',
+      holdDrop: 'Segurar',
       dismiss: 'Ignorar',
+      cacheHit: 'Cache',
+      analyzingCount: 'Analisando em paralelo',
+      autoHideNote: 'Some em 5m se não segurar',
+      jewelSocketsLabel: 'Joias da Árvore',
+      addCharm: '+ Patuá',
       showMods: 'Afixos',
       hideMods: 'Ocultar',
       vsEquipped: 'vs',
@@ -302,7 +348,14 @@ export const COPY: Record<Language, CopyBundle> = {
       all: 'Todas',
       ascendancy: 'Ascensão',
       allocated: 'Alocadas',
-      nextUp: 'Próximas na Rota',
+      nextUp: 'Próximas Opções (Grafo Real)',
+      chooseNext: 'Escolher',
+      reanalyzing: 'Reanalisando...',
+      reanalyzeBtn: 'Reanalisar',
+      ptsAway: 'pts',
+      jewelSockets: 'Encaixes de Joia Alocados',
+      emptySocket: 'Joia não informada',
+      socketJewelBtn: 'Colar Joia',
       quest: 'missão',
       respecs: 'reembolsos',
       exportBuild: 'Exportar .build',
@@ -355,8 +408,9 @@ export const COPY: Record<Language, CopyBundle> = {
       keySaved: 'Salva',
       apiKeyLabel: 'Chave de API',
       apiKeySaved: 'Chave salva (digite para trocar)',
-      modelLabel: 'Modelo (opcional)',
-      modelPlaceholder: 'Padrão do provedor',
+      modelLabel: 'Modelo Estrategista (opcional)',
+      modelPlaceholder: 'Modelo Estrategista (padrão)',
+      triageModelPlaceholder: 'Modelo Rápido Triagem <30s (opcional)',
       signIn: 'Login CLI',
       save: 'Salvar',
       test: 'Testar',
@@ -367,6 +421,15 @@ export const COPY: Record<Language, CopyBundle> = {
       closeOverlay: 'Fechar Overlay',
       openSecond: 'Abrir 2ª Tela',
       closeSecond: 'Fechar 2ª Tela',
+      gnomeBridgeTitle: 'Bridge GNOME Wayland (Tela Cheia + Sem Borda)',
+      gnomeBridgeActive: 'Ativa em Main.uiGroup',
+      gnomeBridgeRelogin: 'Instalada — faça 1 logout/login no Ubuntu para ativar',
+      gnomeBridgeInstall: 'Instalar Extensão GNOME',
+      cacheTitle: 'Cache LRU de Triagem (500 itens em disco)',
+      cacheClear: 'Limpar Cache',
+      treeTitle: 'Árvore Oficial PoE 2 (Local)',
+      treeRefresh: 'Atualizar Árvore GGG',
+      ctrlCListenerLabel: 'Captura automática de Ctrl+C',
       exportBuild: 'Exportar .build',
       copyJson: 'Copiar JSON',
       tosBadge: '100% ToS-Safe (Passivo)',
@@ -390,6 +453,11 @@ export const COPY: Record<Language, CopyBundle> = {
       copiedJson: 'JSON copiado',
       exported: 'Arquivo .build exportado',
       equipped: 'Item equipado no personagem',
+      held: 'Item movido para Segurados',
+      cacheCleared: 'Cache LRU limpo',
+      treeRefreshed: 'Árvore oficial PoE 2 atualizada',
+      gnomeInstalled: 'Extensão GNOME instalada (faça 1 logout/login para ativar)',
+      passiveReanalyzed: 'Próximas opções de passivas atualizadas',
       providerSaved: 'Provedor IA salvo',
       ctrlCOn: 'Captura Ctrl+C ativada',
       ctrlCOff: 'Captura Ctrl+C pausada',
@@ -416,12 +484,16 @@ export const COPY: Record<Language, CopyBundle> = {
       noCharHint: 'Log into PoE 2 or click Sync.',
       modeEquip: 'Equip',
       modeEval: 'Evaluate',
+      updateGear: 'Update Equipment',
+      updateGearDone: 'Done',
+      updateGearBanner: 'Update Mode active — press Ctrl+C on your equipped gear, charms, and jewels in game.',
       ctrlCOn: 'Ctrl+C Live',
       ctrlCOff: 'Watch Ctrl+C',
       scan: 'Scan',
       scanning: 'Scanning...',
       paste: 'Paste',
       tabTriage: 'Triage',
+      tabHeld: 'Holding',
       tabRoute: 'Route',
       tabGems: 'Gems',
       inspectBack: 'Back',
@@ -432,9 +504,16 @@ export const COPY: Record<Language, CopyBundle> = {
       sockets: 'Sockets',
       noGems: 'Press Ctrl+C on gems in PoE 2.',
       noRoute: 'Set your build in Strategist.',
-      noTriage: 'Press Ctrl+C on a drop or Scan to evaluate.',
+      noTriage: 'Press Ctrl+C on drops in game — they queue and evaluate in parallel.',
+      noHeld: 'Click "Hold" on any triage drop to keep it here indefinitely.',
       equipDrop: 'Equip',
+      holdDrop: 'Hold',
       dismiss: 'Dismiss',
+      cacheHit: 'Cached',
+      analyzingCount: 'Evaluating in parallel',
+      autoHideNote: 'Auto-hides after 5m unless held',
+      jewelSocketsLabel: 'Tree Jewels',
+      addCharm: '+ Charm',
       showMods: 'Affixes',
       hideMods: 'Hide',
       vsEquipped: 'vs',
@@ -489,7 +568,14 @@ export const COPY: Record<Language, CopyBundle> = {
       all: 'All',
       ascendancy: 'Ascendancy',
       allocated: 'Allocated',
-      nextUp: 'Next on Route',
+      nextUp: 'Next Options (Live Graph)',
+      chooseNext: 'Choose',
+      reanalyzing: 'Re-analyzing...',
+      reanalyzeBtn: 'Re-analyze',
+      ptsAway: 'pts',
+      jewelSockets: 'Allocated Jewel Sockets',
+      emptySocket: 'No jewel set',
+      socketJewelBtn: 'Paste Jewel',
       quest: 'quest',
       respecs: 'respecs',
       exportBuild: 'Export .build',
@@ -542,8 +628,9 @@ export const COPY: Record<Language, CopyBundle> = {
       keySaved: 'Saved',
       apiKeyLabel: 'API Key',
       apiKeySaved: 'Key saved (enter to replace)',
-      modelLabel: 'Model (optional)',
-      modelPlaceholder: 'Provider default',
+      modelLabel: 'Strategist Model (optional)',
+      modelPlaceholder: 'Strategist model (default)',
+      triageModelPlaceholder: 'Fast Triage model <30s (optional)',
       signIn: 'CLI Sign In',
       save: 'Save',
       test: 'Test',
@@ -554,6 +641,15 @@ export const COPY: Record<Language, CopyBundle> = {
       closeOverlay: 'Close Overlay',
       openSecond: 'Open 2nd Screen',
       closeSecond: 'Close 2nd Screen',
+      gnomeBridgeTitle: 'GNOME Wayland Bridge (Fullscreen + Borderless)',
+      gnomeBridgeActive: 'Active in Main.uiGroup',
+      gnomeBridgeRelogin: 'Installed — log out/in once on Ubuntu to activate',
+      gnomeBridgeInstall: 'Install GNOME Extension',
+      cacheTitle: 'Triage Disk LRU Cache (500 items)',
+      cacheClear: 'Clear Cache',
+      treeTitle: 'Official PoE 2 Skill Tree (Local)',
+      treeRefresh: 'Refresh GGG Tree',
+      ctrlCListenerLabel: 'Automatic Ctrl+C Capture',
       exportBuild: 'Export .build',
       copyJson: 'Copy JSON',
       tosBadge: '100% ToS-Safe (Read-Only)',
@@ -577,6 +673,11 @@ export const COPY: Record<Language, CopyBundle> = {
       copiedJson: 'Snapshot JSON copied',
       exported: '.build file exported',
       equipped: 'Item equipped on character',
+      held: 'Item moved to Holding',
+      cacheCleared: 'LRU cache cleared',
+      treeRefreshed: 'Official PoE 2 skill tree updated',
+      gnomeInstalled: 'GNOME extension installed (log out/in once to activate)',
+      passiveReanalyzed: 'Next passive options updated',
       providerSaved: 'AI provider saved',
       ctrlCOn: 'Ctrl+C watcher enabled',
       ctrlCOff: 'Ctrl+C watcher paused',

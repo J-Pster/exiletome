@@ -113,6 +113,8 @@ export function SlotRpgIcon({
     case 'ManaFlask':
       return <GiMagicPotion {...props} />;
     case 'Charm':
+    case 'Charm2':
+    case 'Charm3':
       return <GiCharm {...props} />;
     case 'Jewel':
       return <GiCrystalCluster {...props} />;

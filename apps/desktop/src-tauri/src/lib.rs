@@ -1,10 +1,10 @@
-use chrono::Utc;
 use exiletome_core::ai::AiPublicStatus;
 use exiletome_core::api::{serve_local_api, CoreEvent, CoreState, DEFAULT_API_PORT};
 use exiletome_core::clipboard::{
     is_poe_clipboard_item, parse_poe2_clipboard_any, ParsedClipboardEntry,
 };
 use exiletome_core::discovery::discover_poe2_paths;
+use exiletome_core::gnome_bridge::detect_gnome_bridge_status;
 use exiletome_core::ledger::{CharacterLedger, EvaluatedDrop};
 use exiletome_core::models::{
     CaptureMode, CapturedStashItem, DataSource, GearSlot, ItemRarity, LiveCharacterSnapshot,
@@ -260,6 +260,10 @@ fn send_os_notification(summary: &str, body: &str) {
 }
 
 /// Opens or focuses the compact, semi-transparent, borderless always-on-top Overlay HUD.
+/// On Linux GNOME Wayland when the `exiletome-overlay@exiletome` Shell extension is ACTIVE,
+/// activates the native `Main.uiGroup` compositor HUD (floats above both Fullscreen & Borderless
+/// PoE 2 without stealing focus). Everywhere else (Windows, macOS, X11, KDE, Hyprland, or GNOME
+/// before initial relogin), opens Tauri's native RGBA transparent always-on-top window.
 async fn open_or_configure_overlay(
     app: &AppHandle,
     core: &Arc<CoreState>,
@@ -270,6 +274,21 @@ async fn open_or_configure_overlay(
     }
 
     *core.overlay_mode.write().await = "overlay".to_string();
+
+    let bridge = tokio::task::spawn_blocking(detect_gnome_bridge_status)
+        .await
+        .unwrap_or_default();
+    *core.gnome_bridge.write().await = bridge.clone();
+
+    if bridge.active {
+        // Close any stale fallback Tauri overlay window; GNOME Shell Main.uiGroup renders it directly!
+        if let Some(existing) = app.get_webview_window("overlay") {
+            let _ = existing.close();
+        }
+        *core.overlay_open.write().await = true;
+        core.emit_status_updated().await;
+        return Ok(());
+    }
 
     if let Some(existing) = app.get_webview_window("overlay") {
         let _ = existing.set_always_on_top(true);
@@ -286,8 +305,8 @@ async fn open_or_configure_overlay(
         WebviewUrl::App("index.html?view=overlay".into()),
     )
     .title("ExileTome Overlay")
-    .inner_size(340.0, 236.0)
-    .min_inner_size(270.0, 175.0)
+    .inner_size(340.0, 250.0)
+    .min_inner_size(270.0, 180.0)
     .resizable(true)
     .decorations(false)
     .transparent(true)
@@ -303,7 +322,9 @@ async fn open_or_configure_overlay(
             let app_inner = app_on_close.clone();
             let core_inner = Arc::clone(&core_on_close);
             tauri::async_runtime::spawn(async move {
-                if app_inner.get_webview_window("overlay").is_none() {
+                if app_inner.get_webview_window("overlay").is_none()
+                    && !core_inner.gnome_bridge.read().await.active
+                {
                     *core_inner.overlay_open.write().await = false;
                     core_inner.emit_status_updated().await;
                 }
@@ -629,8 +650,9 @@ fn spawn_client_log_watcher(core: Arc<CoreState>) {
     });
 }
 
-/// Optional opt-in passive Clipboard Watcher: detects user-initiated Ctrl+C PoE 2 Equipment,
-/// Gems, and all other items. Respects `CaptureMode::Equip` vs `CaptureMode::Evaluate`.
+/// Native always-on passive Clipboard Watcher: detects user-initiated Ctrl+C PoE 2 Equipment,
+/// Gems, Jewels, Charms, and all other items at 350ms cadence and dispatches rapid consecutive
+/// copies (`Ctrl+C, Ctrl+C, Ctrl+C`) into the parallel Triage worker pool without blocking.
 /// Never sends any synthetic keys or automates gameplay (100% GGG ToS compliant).
 fn spawn_clipboard_watcher(
     app: AppHandle,
@@ -638,9 +660,20 @@ fn spawn_clipboard_watcher(
     clipboard_tx: std_mpsc::Sender<ClipboardCommand>,
 ) {
     tauri::async_runtime::spawn(async move {
-        let mut last_seen = String::new();
+        // Seed `last_seen` with whatever is already in the clipboard at startup so a stale PoE 2
+        // item present on launch never triggers an unsolicited AI triage evaluation.
+        let mut last_seen = {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            if clipboard_tx
+                .send(ClipboardCommand::GetText { reply: reply_tx })
+                .is_err()
+            {
+                return;
+            }
+            reply_rx.await.ok().flatten().unwrap_or_default()
+        };
         loop {
-            tokio::time::sleep(Duration::from_millis(700)).await;
+            tokio::time::sleep(Duration::from_millis(350)).await;
             let enabled = *core.clipboard_watcher_enabled.read().await;
             if !enabled {
                 continue;
@@ -725,24 +758,13 @@ fn spawn_clipboard_watcher(
                 continue;
             }
 
-            // Equip Mode: capture Equipment + Gems cleanly; send non-equippables to AI Evaluator if AI is ready
+            // Update Equipment Mode: capture Equipment (incl. multi-Charms & Jewels) + Gems cleanly
             match parsed {
-                ParsedClipboardEntry::Equipment(mut item) => {
-                    let (slot_key, item_name) = {
+                ParsedClipboardEntry::Equipment(item) => {
+                    let item_name = item.name.clone();
+                    let slot_key = {
                         let mut snap = core.snapshot.write().await;
-                        if item.slot == GearSlot::Ring1 {
-                            if let Some(existing) = snap.equipped_items.get("Ring1") {
-                                if existing.name != item.name {
-                                    item.slot = GearSlot::Ring2;
-                                }
-                            }
-                        }
-                        let slot_key = item.slot.as_key().to_string();
-                        let item_name = item.name.clone();
-                        snap.equipped_items.insert(slot_key.clone(), item);
-                        snap.record_source(DataSource::Clipboard);
-                        snap.updated_at = Utc::now();
-                        (slot_key, item_name)
+                        CoreState::place_equipped_item(&mut snap, item, None)
                     };
 
                     let _ = core.persist_and_emit_snapshot().await;
@@ -1109,6 +1131,14 @@ pub fn run() {
                 Arc::clone(&core_for_setup),
                 scan_in_flight_for_setup,
             );
+            // Periodic 45s sweeper so untouched Triage drops auto-hide cleanly after 5 minutes
+            let core_sweeper = Arc::clone(&core_for_setup);
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(45)).await;
+                    let _ = core_sweeper.active_ledger().await;
+                }
+            });
 
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title("ExileTome — PoE 2 AI Build Strategist");

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Camera, ClipboardCopy, ClipboardPaste, Radio, X } from 'lucide-react';
+import { Camera, Check, ClipboardPaste, RefreshCw, X } from 'lucide-react';
 import { COPY } from '../i18n';
 import {
   CaptureMode,
@@ -9,13 +9,13 @@ import {
   LiveCharacterSnapshot,
   RuntimeStatus,
 } from '../types';
-import { computeGearVitals } from '../utils/stats';
+import { computeGearVitals, detectCharmSlotCapacity } from '../utils/stats';
 import { ItemLens } from './ItemLens';
 import { PaperdollAltar } from './PaperdollAltar';
-import { ElementIcon, GemOrb, PassiveNodeIcon, gemColorClass } from './RpgIcons';
+import { ElementIcon, GemOrb, gemColorClass } from './RpgIcons';
 import { TriagePanel } from './TriagePanel';
 
-type DrawerTab = 'triage' | 'route' | 'gems';
+type DrawerTab = 'triage' | 'held' | 'gems';
 
 interface CharacterViewProps {
   lang: Language;
@@ -24,23 +24,24 @@ interface CharacterViewProps {
   status: RuntimeStatus | null;
   busy: boolean;
   evaluatingLabel: string | null;
-  onToggleCtrlC: () => void;
   onChangeCaptureMode: (mode: CaptureMode) => void;
   onScanScreen: () => void;
-  onOpenPaste: (slot?: GearSlot) => void;
+  onOpenPaste: (slot?: string) => void;
   onRemoveItem: (slot: GearSlot) => void;
+  onRemoveJewel: (socketId: string) => void;
   onRemoveGem: (gemId: string) => void;
   onEquipTriage: (evalId: string) => void;
+  onHoldTriage: (evalId: string) => void;
   onDeleteTriage: (evalId: string) => void;
-  onToggleRoadmapPassive: (id: string) => void;
-  onGoStrategist: () => void;
+  onEquipHeld: (evalId: string) => void;
+  onDeleteHeld: (evalId: string) => void;
 }
 
 /**
  * Split Grimoire Main Character Screen — strictly 100dvh, zero vertical page scroll.
- * Top: slim Character Crest + Elemental Resistance micro-bars + Capture controls.
- * Left Folio (60%): Authentic anatomical PoE 2 Paperdoll Altar + Flasks.
- * Right Folio (40%): On-demand PoE Item Lens (when inspecting a slot) OR 3 clean tabs (Triagem / Rota / Gemas).
+ * - No confusing topbar Ctrl+C or Equip/Evaluate toggles: Ctrl+C listens natively in Triage mode.
+ * - Single clear "Atualizar Equipamentos" button lives inside the Equipment panel itself!
+ * - Supports dynamic Multi-Charms (1..3+), allocated Jewel Sockets, parallel Triage, & Holding (`Segurados`).
  */
 export function CharacterView({
   lang,
@@ -49,33 +50,47 @@ export function CharacterView({
   status,
   busy,
   evaluatingLabel,
-  onToggleCtrlC,
   onChangeCaptureMode,
   onScanScreen,
   onOpenPaste,
   onRemoveItem,
+  onRemoveJewel,
   onRemoveGem,
   onEquipTriage,
+  onHoldTriage,
   onDeleteTriage,
-  onToggleRoadmapPassive,
-  onGoStrategist,
+  onEquipHeld,
+  onDeleteHeld,
 }: CharacterViewProps) {
   const t = COPY[lang];
   const [weaponSet, setWeaponSet] = useState<1 | 2>(1);
   const [inspectedSlot, setInspectedSlot] = useState<GearSlot | null>(null);
+  const [inspectedJewelSocket, setInspectedJewelSocket] = useState<string | null>(null);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('triage');
   const [highlightTarget, setHighlightTarget] = useState<{ slot: GearSlot | null; score: number | null }>({
     slot: null,
     score: null,
   });
 
-  const vitals = useMemo(() => computeGearVitals(snapshot.equipped_items), [snapshot.equipped_items]);
+  const socketedJewels = snapshot.socketed_jewels ?? {};
+  const vitals = useMemo(
+    () => computeGearVitals(snapshot.equipped_items, socketedJewels),
+    [snapshot.equipped_items, socketedJewels],
+  );
   const drops = ledger?.triage_items ?? [];
-  const roadmap = ledger?.passive_roadmap ?? [];
+  const heldDrops = ledger?.held_items ?? [];
+  const pendingItems = status?.pending_triage ?? [];
   const gems = snapshot.captured_gems ?? [];
   const char = snapshot.character;
-  const ctrlCOn = Boolean(status?.clipboard_watcher_enabled);
-  const captureMode: CaptureMode = status?.capture_mode ?? 'equip';
+  const updateGearMode = status?.capture_mode === 'equip';
+
+  const allocatedJewelSockets = useMemo(
+    () =>
+      Object.keys(snapshot.allocated_passives)
+        .filter((id) => id.toLowerCase().includes('jewel_slot'))
+        .sort(),
+    [snapshot.allocated_passives],
+  );
 
   const handleHighlightSlot = useCallback((slot: GearSlot | null, score: number | null) => {
     setHighlightTarget((prev) =>
@@ -85,22 +100,26 @@ export function CharacterView({
 
   // Esc dismisses item lens instantly (unless a modal dialog is open)
   useEffect(() => {
-    if (!inspectedSlot) return;
+    if (!inspectedSlot && !inspectedJewelSocket) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector('[role="dialog"]')) return;
-      if (e.key === 'Escape') setInspectedSlot(null);
+      if (e.key === 'Escape') {
+        setInspectedSlot(null);
+        setInspectedJewelSocket(null);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [inspectedSlot]);
+  }, [inspectedSlot, inspectedJewelSocket]);
 
   // If new drop arrives while on another tab, surface triage automatically
   useEffect(() => {
-    if (evaluatingLabel) {
+    if (evaluatingLabel || pendingItems.length > 0) {
       setInspectedSlot(null);
+      setInspectedJewelSocket(null);
       setDrawerTab('triage');
     }
-  }, [evaluatingLabel]);
+  }, [evaluatingLabel, pendingItems.length]);
 
   const resEntries: Array<{ key: 'fire' | 'cold' | 'lightning' | 'chaos'; label: string; value: number }> = [
     { key: 'fire', label: t.char.fire, value: vitals.fireRes },
@@ -110,8 +129,18 @@ export function CharacterView({
   ];
 
   const handleSelectSlot = (slot: GearSlot) => {
+    setInspectedJewelSocket(null);
     setInspectedSlot((prev) => (prev === slot ? null : slot));
   };
+
+  const handleSelectJewelSocket = (socketId: string) => {
+    setInspectedSlot(null);
+    setInspectedJewelSocket((prev) => (prev === socketId ? null : socketId));
+  };
+
+  const charmCap = detectCharmSlotCapacity(snapshot.equipped_items);
+  const charmSlots: GearSlot[] =
+    charmCap >= 3 ? ['Charm', 'Charm2', 'Charm3'] : charmCap === 2 ? ['Charm', 'Charm2'] : ['Charm'];
 
   const activeSlots: GearSlot[] = [
     weaponSet === 1 ? 'Weapon1' : 'Weapon2',
@@ -126,13 +155,13 @@ export function CharacterView({
     'Belt',
     'LifeFlask',
     'ManaFlask',
-    'Charm',
+    ...charmSlots,
   ];
   const equippedActiveCount = activeSlots.filter((s) => Boolean(snapshot.equipped_items[s])).length;
 
   return (
     <div className="grimoire-screen">
-      {/* Slim Unified Character Crest + Elemental Resistance Micro-Bars + Capture Controls */}
+      {/* Slim Unified Character Crest + Elemental Resistances + Quick Scan/Paste (NO confusing switches!) */}
       <section className="crest-strip" aria-label="Character Telemetry">
         <div className="crest-identity">
           <h1 className="crest-name">{char.character_name ?? t.char.noChar}</h1>
@@ -172,37 +201,6 @@ export function CharacterView({
         </div>
 
         <div className="capture-controls">
-          <div className="seg-pill" role="group" aria-label="Capture Mode">
-            <button
-              type="button"
-              className={captureMode === 'equip' ? 'is-active' : ''}
-              onClick={() => onChangeCaptureMode('equip')}
-            >
-              {t.char.modeEquip}
-            </button>
-            <button
-              type="button"
-              className={captureMode === 'evaluate' ? 'is-active' : ''}
-              onClick={() => onChangeCaptureMode('evaluate')}
-            >
-              {t.char.modeEval}
-            </button>
-          </div>
-
-          <button
-            type="button"
-            className={`btn-rpg btn-sm btn-ctrlc ${ctrlCOn ? 'btn-ok' : 'btn-gold'}`}
-            aria-pressed={ctrlCOn}
-            onClick={onToggleCtrlC}
-          >
-            {ctrlCOn ? (
-              <Radio size={13} strokeWidth={2} aria-hidden="true" />
-            ) : (
-              <ClipboardCopy size={13} strokeWidth={1.75} aria-hidden="true" />
-            )}
-            <span>{ctrlCOn ? t.char.ctrlCOn : t.char.ctrlCOff}</span>
-          </button>
-
           <button
             type="button"
             className="btn-rpg btn-sm"
@@ -228,7 +226,7 @@ export function CharacterView({
 
       {/* Two-Folio Zero-Scroll Split Grimoire */}
       <div className="grimoire-split">
-        {/* Left Folio (60%): Equipment Paperdoll Altar */}
+        {/* Left Folio (60%): Equipment Paperdoll Altar + Inline "Atualizar Equipamentos" Trigger */}
         <section className="folio-left" aria-label="Equipment Altar">
           <div className="folio-subhead">
             <div className="folio-subhead-left">
@@ -236,7 +234,7 @@ export function CharacterView({
                 {lang === 'en' ? 'Equipment' : 'Equipamento'}
               </span>
               <span className="folio-counter">
-                {equippedActiveCount}/13
+                {equippedActiveCount}/{activeSlots.length}
               </span>
               {vitals.flatLife > 0 && (
                 <span className="vital-tag vital-life">
@@ -250,46 +248,90 @@ export function CharacterView({
               )}
             </div>
 
-            <div className="seg-pill" role="group" aria-label="Weapon Set">
+            <div className="folio-subhead-right">
               <button
                 type="button"
-                className={weaponSet === 1 ? 'is-active' : ''}
-                onClick={() => {
-                  setWeaponSet(1);
-                  setInspectedSlot((prev) =>
-                    prev === 'Weapon2' ? 'Weapon1' : prev === 'Offhand2' ? 'Offhand1' : prev,
-                  );
-                }}
+                className={`btn-rpg btn-sm ${updateGearMode ? 'btn-gold' : ''}`}
+                aria-pressed={updateGearMode}
+                onClick={() => onChangeCaptureMode(updateGearMode ? 'evaluate' : 'equip')}
               >
-                {t.char.set1}
+                {updateGearMode ? (
+                  <Check size={13} strokeWidth={2.25} aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={13} strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span>{updateGearMode ? t.char.updateGearDone : t.char.updateGear}</span>
               </button>
-              <button
-                type="button"
-                className={weaponSet === 2 ? 'is-active' : ''}
-                onClick={() => {
-                  setWeaponSet(2);
-                  setInspectedSlot((prev) =>
-                    prev === 'Weapon1' ? 'Weapon2' : prev === 'Offhand1' ? 'Offhand2' : prev,
-                  );
-                }}
-              >
-                {t.char.set2}
-              </button>
+
+              <div className="seg-pill" role="group" aria-label="Weapon Set">
+                <button
+                  type="button"
+                  className={weaponSet === 1 ? 'is-active' : ''}
+                  onClick={() => {
+                    setWeaponSet(1);
+                    setInspectedSlot((prev) =>
+                      prev === 'Weapon2' ? 'Weapon1' : prev === 'Offhand2' ? 'Offhand1' : prev,
+                    );
+                  }}
+                >
+                  {t.char.set1}
+                </button>
+                <button
+                  type="button"
+                  className={weaponSet === 2 ? 'is-active' : ''}
+                  onClick={() => {
+                    setWeaponSet(2);
+                    setInspectedSlot((prev) =>
+                      prev === 'Weapon1' ? 'Weapon2' : prev === 'Offhand1' ? 'Offhand2' : prev,
+                    );
+                  }}
+                >
+                  {t.char.set2}
+                </button>
+              </div>
             </div>
           </div>
+
+          {updateGearMode && (
+            <div className="update-gear-banner" role="status">
+              <span>{t.char.updateGearBanner}</span>
+              <button
+                type="button"
+                className="btn-rpg btn-gold btn-xs"
+                onClick={() => onChangeCaptureMode('evaluate')}
+              >
+                <Check size={12} strokeWidth={2.5} aria-hidden="true" />
+                <span>{t.char.updateGearDone}</span>
+              </button>
+            </div>
+          )}
 
           <PaperdollAltar
             lang={lang}
             items={snapshot.equipped_items}
+            socketedJewels={socketedJewels}
+            allocatedJewelSockets={allocatedJewelSockets}
             weaponSet={weaponSet}
             selectedSlot={inspectedSlot}
-            highlightedSlot={drawerTab === 'triage' && !inspectedSlot ? highlightTarget.slot : null}
-            highlightedScore={drawerTab === 'triage' && !inspectedSlot ? highlightTarget.score : null}
+            selectedJewelSocket={inspectedJewelSocket}
+            highlightedSlot={
+              (drawerTab === 'triage' || drawerTab === 'held') && !inspectedSlot && !inspectedJewelSocket
+                ? highlightTarget.slot
+                : null
+            }
+            highlightedScore={
+              (drawerTab === 'triage' || drawerTab === 'held') && !inspectedSlot && !inspectedJewelSocket
+                ? highlightTarget.score
+                : null
+            }
+            updateGearMode={updateGearMode}
             onSelectSlot={handleSelectSlot}
+            onSelectJewelSocket={handleSelectJewelSocket}
+            onAddCharmSlot={(slot) => onOpenPaste(slot)}
           />
         </section>
 
-        {/* Right Folio (40%): On-Demand Item Lens OR Tabbed Companion Drawer */}
+        {/* Right Folio (40%): On-Demand Item Lens OR Triagem / Segurados / Gemas */}
         <aside className="folio-right" aria-label="Companion Drawer">
           {inspectedSlot ? (
             <ItemLens
@@ -299,8 +341,20 @@ export function CharacterView({
               busy={busy}
               onClose={() => setInspectedSlot(null)}
               onPasteIntoSlot={(slot) => onOpenPaste(slot)}
-              onRemoveItem={(slot) => {
-                onRemoveItem(slot);
+              onRemoveItem={(slot) => onRemoveItem(slot)}
+            />
+          ) : inspectedJewelSocket ? (
+            <ItemLens
+              lang={lang}
+              slot="Jewel"
+              customTitle={`${lang === 'en' ? 'Jewel Socket' : 'Encaixe de Joia'} · ${inspectedJewelSocket}`}
+              item={socketedJewels[inspectedJewelSocket]}
+              busy={busy}
+              onClose={() => setInspectedJewelSocket(null)}
+              onPasteIntoSlot={() => onOpenPaste(inspectedJewelSocket)}
+              onRemoveItem={() => {
+                onRemoveJewel(inspectedJewelSocket);
+                setInspectedJewelSocket(null);
               }}
             />
           ) : (
@@ -314,21 +368,19 @@ export function CharacterView({
                   onClick={() => setDrawerTab('triage')}
                 >
                   <span>{t.char.tabTriage}</span>
-                  {drops.length > 0 && <span className="tab-badge">{drops.length}</span>}
+                  {(drops.length > 0 || pendingItems.length > 0) && (
+                    <span className="tab-badge">{drops.length + pendingItems.length}</span>
+                  )}
                 </button>
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={drawerTab === 'route'}
-                  className={`drawer-tab ${drawerTab === 'route' ? 'is-active' : ''}`}
-                  onClick={() => setDrawerTab('route')}
+                  aria-selected={drawerTab === 'held'}
+                  className={`drawer-tab ${drawerTab === 'held' ? 'is-active' : ''}`}
+                  onClick={() => setDrawerTab('held')}
                 >
-                  <span>{t.char.tabRoute}</span>
-                  {roadmap.length > 0 && (
-                    <span className="tab-badge">
-                      {roadmap.filter((r) => !r.completed).length}
-                    </span>
-                  )}
+                  <span>{t.char.tabHeld}</span>
+                  {heldDrops.length > 0 && <span className="tab-badge">{heldDrops.length}</span>}
                 </button>
                 <button
                   type="button"
@@ -347,64 +399,26 @@ export function CharacterView({
                   <TriagePanel
                     lang={lang}
                     drops={drops}
+                    pendingItems={pendingItems}
                     evaluatingLabel={evaluatingLabel}
                     busy={busy}
                     onEquipDrop={onEquipTriage}
+                    onHoldDrop={onHoldTriage}
                     onDeleteDrop={onDeleteTriage}
                     onHighlightSlot={handleHighlightSlot}
                   />
                 )}
 
-                {drawerTab === 'route' && (
-                  <div className="route-drawer">
-                    {roadmap.length === 0 ? (
-                      <div className="drawer-empty">
-                        <span>{t.char.noRoute}</span>
-                        <button type="button" className="btn-rpg btn-gold btn-sm" onClick={onGoStrategist}>
-                          <span>{t.passives.openStrategist}</span>
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="route-list">
-                        {roadmap.map((node, idx) => {
-                          const primary =
-                            lang === 'pt-BR' ? node.name_pt || node.name_en : node.name_en || node.name_pt;
-                          const secondary =
-                            node.name_pt && node.name_en && node.name_pt !== node.name_en
-                              ? lang === 'pt-BR'
-                                ? node.name_en
-                                : node.name_pt
-                              : null;
-                          return (
-                            <button
-                              key={node.id}
-                              type="button"
-                              className={`route-row ${node.completed ? 'is-done' : ''} ${node.kind === 'ascendancy' ? 'is-asc' : ''}`}
-                              onClick={() => onToggleRoadmapPassive(node.id)}
-                            >
-                              <PassiveNodeIcon
-                                isAscendancy={node.kind === 'ascendancy'}
-                                completed={node.completed}
-                                index={idx + 1}
-                              />
-                              <div className="route-row-text">
-                                <div className="route-row-head">
-                                  <span className="route-row-name">{primary}</span>
-                                  {node.kind === 'ascendancy' && (
-                                    <span className="rpg-chip chip-gold">ASC</span>
-                                  )}
-                                </div>
-                                <div className="route-row-sub">
-                                  {secondary ? `${secondary} · ` : ''}
-                                  {node.reason}
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
+                {drawerTab === 'held' && (
+                  <TriagePanel
+                    lang={lang}
+                    drops={heldDrops}
+                    isHeldList
+                    busy={busy}
+                    onEquipDrop={onEquipHeld}
+                    onDeleteDrop={onDeleteHeld}
+                    onHighlightSlot={handleHighlightSlot}
+                  />
                 )}
 
                 {drawerTab === 'gems' && (

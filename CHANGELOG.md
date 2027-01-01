@@ -5,6 +5,24 @@ All notable changes to **ExileTome** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2027-01-01
+
+### Added & Changed
+- **Official PoE 2 Passive Skill Tree Graph Engine (`crates/exiletome-core/src/skilltree.rs`):**
+  - Bundled and locally cached GGG's official `poe2-skilltree-export` graph (`4,999` allocatable nodes with exact `Client.txt` IDs, undirected edges, ascendancy sub-trees, jewel sockets, stats, and `unlockConstraint` rules such as Oracle's *The Unseen Path*).
+  - Eliminated passive hallucinations and already-allocated recommendations via deterministic BFS frontier computation (`<2ms`) and strict recommendation validation (`GET /api/passives/frontier`, `POST /api/passives/refresh-tree`).
+  - Upgraded Passives into an interactive multi-option chooser (`Escolher` -> `POST /api/ledger/passive/{id}/choose`) showing exact point distance (`2 pts`, `3 pts`), real in-game stats, allocated Jewel Sockets with socketed Jewels (`socketed_jewels`), and live frontier re-analysis.
+- **Fast `<30s` Parallel Drop Triage, 500-Item Disk LRU Cache & Holding (`Segurados`):**
+  - Added persistent 500-item SHA-256 disk LRU cache (`~/.exiletome/eval-cache.json`) for instant `<5ms` repeated drop evaluations plus instant local detection of already-equipped items.
+  - Added parallel Drop Triage worker pool (up to 3 concurrent evaluations with live `Analisando...` cards), compact ~300-token build rubrics, `30s` hard triage timeout, `agy --effort low` + shared `agy server` reuse, and optional dedicated fast `triage_model`.
+  - Added Holding (`Segurados` tab via `POST /api/ledger/triage/{id}/hold`) alongside 5-minute automatic expiry for untouched Triage drops.
+- **Multi-Charm (`Patuá 1..3`) & Cleaner Native Capture UX:**
+  - Expanded equipment capture and Paperdoll Altar to support multiple Charms (`Charm`, `Charm2`, `Charm3` auto-detected from Belt capacity) and socketed Passive Tree Jewels.
+  - Enabled passive `Ctrl+C` capture natively by default in Triage mode and removed the topbar `Ctrl+C` and `Equip | Evaluate` switches in favor of a clear inline **Update Equipment** (`Atualizar Equipamentos`) button inside the Equipment folio.
+  - De-duplicated the active Strategist Blueprint (focusing it on Priorities & Decisions rather than repeating Passives/Gems tabs).
+- **GNOME Wayland Native Overlay Bridge (`gnome-extension/exiletome-overlay@exiletome`):**
+  - Bundled a lightweight, 100% read-only GNOME Shell 46–51 extension rendering ExileTome's HUD inside `Main.uiGroup` (with fullscreen unredirect control while visible) so the overlay stays reliably above both Fullscreen and Borderless Fullscreen PoE 2 on Ubuntu GNOME Wayland without stealing focus, with 1-click installer in `HUD & System`.
+
 ## [0.4.0] - 2027-01-01
 
 ### Changed & Added

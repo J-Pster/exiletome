@@ -11,6 +11,8 @@ pub fn discover_poe2_paths() -> DiscoveredPaths {
     let snapshot_file_path = default_snapshot_path().to_string_lossy().to_string();
     let ledger_file_path = default_ledger_path().to_string_lossy().to_string();
     let ai_config_path = default_ai_config_path().to_string_lossy().to_string();
+    let eval_cache_path = default_eval_cache_path().to_string_lossy().to_string();
+    let skilltree_cache_path = default_skilltree_cache_path().to_string_lossy().to_string();
     let mut client_log_path: Option<PathBuf> = None;
     let mut build_planner_dir: Option<PathBuf> = None;
 
@@ -97,6 +99,8 @@ pub fn discover_poe2_paths() -> DiscoveredPaths {
         snapshot_file_path,
         ledger_file_path,
         ai_config_path,
+        eval_cache_path,
+        skilltree_cache_path,
         os: std::env::consts::OS.to_string(),
     }
 }
@@ -121,6 +125,16 @@ pub fn default_ledger_path() -> PathBuf {
 
 pub fn default_ai_config_path() -> PathBuf {
     default_exiletome_dir().join("ai-config.json")
+}
+
+pub fn default_eval_cache_path() -> PathBuf {
+    default_exiletome_dir().join("eval-cache.json")
+}
+
+pub fn default_skilltree_cache_path() -> PathBuf {
+    default_exiletome_dir()
+        .join("cache")
+        .join("poe2-skilltree.json")
 }
 
 /// Parses Steam `libraryfolders.vdf` across Linux, Flatpak, Windows, and macOS

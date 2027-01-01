@@ -2,14 +2,17 @@ import { ChangeEvent, ClipboardEvent, FormEvent, RefObject, useEffect, useRef, u
 import {
   CheckCircle2,
   Copy,
+  Database,
   Download,
   ImageUp,
   KeyRound,
   Layers,
   LogIn,
   Monitor,
+  RefreshCw,
   ShieldCheck,
   Terminal,
+  Trash2,
   X,
 } from 'lucide-react';
 import { LOCAL_API_BASE } from '../api';
@@ -51,6 +54,8 @@ const MANUAL_SLOTS: GearSlot[] = [
   'LifeFlask',
   'ManaFlask',
   'Charm',
+  'Charm2',
+  'Charm3',
   'Jewel',
 ];
 
@@ -132,7 +137,7 @@ function readBlobAsDataUrl(file: Blob): Promise<string> {
 interface PasteModalProps {
   open: boolean;
   lang: Language;
-  defaultSlot?: GearSlot;
+  defaultSlot?: string;
   captureMode: CaptureMode;
   busy: boolean;
   onClose: () => void;
@@ -334,6 +339,11 @@ export function PasteModal({
               aria-label={t.paste.slotAuto}
             >
               <option value="">{t.paste.slotAuto}</option>
+              {slot.startsWith('jewel_slot') && (
+                <option value={slot}>
+                  {lang === 'en' ? `Jewel Socket (${slot})` : `Encaixe de Joia (${slot})`}
+                </option>
+              )}
               {MANUAL_SLOTS.map((s) => (
                 <option key={s} value={s}>
                   {lang === 'en' ? SLOT_LABELS[s].en : `${SLOT_LABELS[s].pt} (${SLOT_LABELS[s].en})`}
@@ -375,6 +385,10 @@ interface SettingsModalProps {
   onTestAi: () => Promise<AiTestResult>;
   onToggleOverlay: () => void;
   onToggleSecondScreen: () => void;
+  onToggleCtrlC: () => void;
+  onInstallGnomeBridge: () => void;
+  onClearEvalCache: () => void;
+  onRefreshSkillTree: () => void;
   onExportBuild: () => void;
   onCopyJson: () => void;
 }
@@ -395,6 +409,10 @@ export function SettingsModal({
   onTestAi,
   onToggleOverlay,
   onToggleSecondScreen,
+  onToggleCtrlC,
+  onInstallGnomeBridge,
+  onClearEvalCache,
+  onRefreshSkillTree,
   onExportBuild,
   onCopyJson,
 }: SettingsModalProps) {
@@ -407,6 +425,7 @@ export function SettingsModal({
   const [provider, setProvider] = useState<AiProviderKind>(aiStatus?.provider ?? 'antigravity_cli');
   const [apiKey, setApiKey] = useState('');
   const [model, setModel] = useState(aiStatus?.model ?? '');
+  const [triageModel, setTriageModel] = useState(aiStatus?.triage_model ?? '');
   const [testRes, setTestRes] = useState<AiTestResult | null>(null);
   const [testErr, setTestErr] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
@@ -427,6 +446,7 @@ export function SettingsModal({
       if (aiStatusRef.current) {
         setProvider(aiStatusRef.current.provider);
         setModel(aiStatusRef.current.model);
+        setTriageModel(aiStatusRef.current.triage_model ?? '');
         syncedAiOnOpenRef.current = true;
       } else {
         syncedAiOnOpenRef.current = false;
@@ -441,6 +461,7 @@ export function SettingsModal({
     if (open && aiStatus && !syncedAiOnOpenRef.current) {
       setProvider(aiStatus.provider);
       setModel(aiStatus.model);
+      setTriageModel(aiStatus.triage_model ?? '');
       syncedAiOnOpenRef.current = true;
     }
   }, [open, aiStatus]);
@@ -462,6 +483,7 @@ export function SettingsModal({
     const update: AiConfigUpdate = {
       provider,
       model: model.trim(),
+      triage_model: triageModel.trim(),
       response_language: lang,
     };
     const trimmed = apiKey.trim();
@@ -704,6 +726,7 @@ export function SettingsModal({
                       syncedAiOnOpenRef.current = true;
                       setProvider(p.id);
                       setModel('');
+                      setTriageModel('');
                       setTestRes(null);
                       setTestErr(null);
                     }}
@@ -735,6 +758,7 @@ export function SettingsModal({
                       syncedAiOnOpenRef.current = true;
                       setProvider(p.id);
                       setModel('');
+                      setTriageModel('');
                       setTestRes(null);
                       setTestErr(null);
                     }}
@@ -772,6 +796,16 @@ export function SettingsModal({
                 }}
                 placeholder={t.settings.modelPlaceholder}
                 aria-label={t.settings.modelLabel}
+              />
+              <input
+                className="rpg-input"
+                value={triageModel}
+                onChange={(e) => {
+                  syncedAiOnOpenRef.current = true;
+                  setTriageModel(e.target.value);
+                }}
+                placeholder={t.settings.triageModelPlaceholder}
+                aria-label={t.settings.triageModelPlaceholder}
               />
               {!isApiKey && (
                 <button
@@ -878,8 +912,67 @@ export function SettingsModal({
               </div>
             </div>
 
+            {status?.gnome_bridge?.is_gnome_wayland && (
+              <div className="hud-setting-card">
+                <div className="modal-row-split">
+                  <span className="cmd-label">{t.settings.gnomeBridgeTitle}</span>
+                  <span
+                    className={`rpg-chip ${status.gnome_bridge.active ? 'chip-ok' : status.gnome_bridge.needs_relogin ? 'chip-gold' : ''}`}
+                  >
+                    {status.gnome_bridge.active
+                      ? t.settings.gnomeBridgeActive
+                      : status.gnome_bridge.needs_relogin
+                        ? t.settings.gnomeBridgeRelogin
+                        : t.settings.missing}
+                  </span>
+                </div>
+                <div className="hud-btn-pair">
+                  <button
+                    type="button"
+                    className="btn-rpg btn-gold btn-sm"
+                    disabled={busy}
+                    onClick={onInstallGnomeBridge}
+                  >
+                    <Layers size={13} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{t.settings.gnomeBridgeInstall}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="hud-setting-card">
+              <div className="modal-row-split">
+                <span className="cmd-label">{t.settings.cacheTitle}</span>
+                <span className="rpg-chip chip-ok">
+                  <Database size={11} strokeWidth={2} aria-hidden="true" />
+                  <span>
+                    {status?.eval_cache_entries ?? 0}/500 ({status?.eval_cache_hits ?? 0} hits)
+                  </span>
+                </span>
+              </div>
+              <div className="modal-row-split">
+                <span className="cmd-label">{t.settings.treeTitle}</span>
+                <span className="rpg-chip chip-gold">{status?.skilltree_nodes ?? 4999} nós</span>
+              </div>
+              <div className="modal-row-split">
+                <span className="cmd-label">{t.settings.ctrlCListenerLabel}</span>
+                <button
+                  type="button"
+                  className={`btn-rpg btn-xs ${status?.clipboard_watcher_enabled ? 'btn-ok' : ''}`}
+                  onClick={onToggleCtrlC}
+                >
+                  {status?.clipboard_watcher_enabled ? t.char.ctrlCOn : t.char.ctrlCOff}
+                </button>
+              </div>
               <div className="hud-btn-pair">
+                <button type="button" className="btn-rpg btn-sm" disabled={busy} onClick={onRefreshSkillTree}>
+                  <RefreshCw size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{t.settings.treeRefresh}</span>
+                </button>
+                <button type="button" className="btn-rpg btn-sm" disabled={busy} onClick={onClearEvalCache}>
+                  <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{t.settings.cacheClear}</span>
+                </button>
                 <button type="button" className="btn-rpg btn-sm" disabled={busy} onClick={onExportBuild}>
                   <Download size={13} strokeWidth={1.75} aria-hidden="true" />
                   <span>{t.settings.exportBuild}</span>

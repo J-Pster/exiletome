@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, Check, Eye, Plus, X } from 'lucide-react';
+import { Bookmark, Camera, Check, Eye, Plus, X } from 'lucide-react';
 import {
   closeOverlayWindow,
   deleteTriageDrop,
@@ -7,6 +7,7 @@ import {
   fetchLedger,
   fetchSnapshot,
   fetchStatus,
+  holdTriageDrop,
   scanScreenNow,
   subscribeLiveEvents,
 } from '../api';
@@ -159,11 +160,12 @@ export function OverlayHud() {
   }, []);
 
   const vitals = useMemo(
-    () => computeGearVitals(snapshot?.equipped_items ?? {}),
-    [snapshot?.equipped_items],
+    () => computeGearVitals(snapshot?.equipped_items ?? {}, snapshot?.socketed_jewels),
+    [snapshot?.equipped_items, snapshot?.socketed_jewels],
   );
   const nextPassive = ledger?.passive_roadmap.find((p) => !p.completed) ?? null;
   const latestDrop: EvaluatedDrop | null = ledger?.triage_items[0] ?? null;
+  const pendingCount = status?.pending_triage?.length ?? 0;
   const ctrlCOn = Boolean(status?.clipboard_watcher_enabled);
 
   const handleOpacityChange = (val: number) => {
@@ -199,6 +201,23 @@ export function OverlayHud() {
       if (ledgerSeqRef.current === lSeq) {
         ledgerSeqRef.current += 1;
         setLedger(res.ledger);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleHold = async (id: string) => {
+    setBusy(true);
+    setErrorMsg(null);
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const next = await holdTriageDrop(id);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(next);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -324,23 +343,39 @@ export function OverlayHud() {
                 : t.overlay.noPassive}
             </span>
           </div>
-          {nextPassive?.kind === 'ascendancy' && <span className="rpg-chip chip-gold">ASC</span>}
+          {nextPassive?.hop_cost != null ? (
+            <span className="rpg-chip chip-gold">
+              {nextPassive.hop_cost} {t.passives.ptsAway}
+            </span>
+          ) : nextPassive?.kind === 'ascendancy' ? (
+            <span className="rpg-chip chip-gold">ASC</span>
+          ) : null}
         </div>
 
-        {/* Ephemeral AI Verdict Plate (Direct-to-the-Point) */}
-        {evaluatingName ? (
-          <div className="ov-status-line">{t.overlay.evaluating}</div>
-        ) : errorMsg ? (
+        {/* Parallel Pending Status Banner (rendered independently above latestDrop) */}
+        {(evaluatingName || pendingCount > 0) && (
+          <div className="ov-status-line">
+            {pendingCount > 1
+              ? `${t.char.analyzingCount} (${pendingCount})...`
+              : `${t.overlay.evaluating} ${status?.pending_triage?.[0]?.name ?? evaluatingName ?? ''}`}
+          </div>
+        )}
+
+        {errorMsg && (
           <div className="ov-error-line" role="alert">
             {errorMsg}
           </div>
-        ) : latestDrop ? (
+        )}
+
+        {/* Ephemeral AI Verdict Plate (Direct-to-the-Point) */}
+        {latestDrop && (
           <div className={`ov-verdict ${verdictTone(latestDrop.verdict)}`}>
             <div className="ov-verdict-top">
               <span className={`verdict-seal is-mini ${verdictTone(latestDrop.verdict)}`}>
                 <VerdictIcon verdict={latestDrop.verdict} size={11} />
                 <span>
                   {latestDrop.verdict} · {latestDrop.score}
+                  {latestDrop.from_cache ? ' · C' : ''}
                 </span>
               </span>
               <div className="ov-verdict-btns">
@@ -356,6 +391,16 @@ export function OverlayHud() {
                     <span>{t.char.equipDrop}</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="ov-icon-btn"
+                  aria-label={t.char.holdDrop}
+                  title={t.char.holdDrop}
+                  disabled={busy}
+                  onClick={() => void handleHold(latestDrop.id)}
+                >
+                  <Bookmark size={12} strokeWidth={2} aria-hidden="true" />
+                </button>
                 {latestDrop.item.explicits.length > 0 && (
                   <button
                     type="button"
@@ -403,7 +448,7 @@ export function OverlayHud() {
               </ul>
             )}
           </div>
-        ) : null}
+        )}
 
         {/* Minimal Bottom Action Micro-Strip */}
         <footer className="ov-foot">

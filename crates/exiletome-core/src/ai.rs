@@ -1,22 +1,72 @@
 use crate::ledger::{
-    build_ai_context_json, BuildPathOption, CharacterLedger, DropVerdict, EvaluatedDrop,
-    LedgerPatch,
+    build_ai_context_json_with_tree, build_compact_triage_rubric_json, is_archetype_switch,
+    BuildPathOption, CharacterLedger, DropVerdict, EvaluatedDrop, LedgerPatch,
+    PassiveRecommendation,
 };
 use crate::models::{CapturedStashItem, DataSource, GearSlot, ItemRarity, LiveCharacterSnapshot};
+use crate::skilltree::SkillTreeGraph;
 use crate::store::{load_json_or_default, save_json_atomic, PrivateTempDir, PrivateTempImage};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use chrono::Utc;
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::process::Command;
 
-const AI_TURN_TIMEOUT_SECS: u64 = 120;
-const AI_TEST_TIMEOUT_SECS: u64 = 45;
+const AI_TURN_TIMEOUT_SECS: u64 = 90;
+/// Strict latency budget for real-time Drop Triage & Passive Frontier re-analysis.
+pub const AI_TRIAGE_TIMEOUT_SECS: u64 = 30;
+const AI_TEST_TIMEOUT_SECS: u64 = 35;
 const MAX_VISION_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiCallTier {
+    /// Fast low-effort pass for real-time Drop Triage (`<=30s`) and Passive Frontier ranking.
+    FastTriage,
+    /// Deeper strategic reasoning for full Build Setup & Coaching chat.
+    Strategist,
+}
+
+const AGY_SHARED_SERVER_CACHE_TTL: Duration = Duration::from_secs(45);
+
+struct AgySharedServerCache {
+    running: bool,
+    checked_at: Instant,
+}
+
+static AGY_SHARED_SERVER_CACHE: Mutex<Option<AgySharedServerCache>> = Mutex::new(None);
+
+pub(crate) fn parse_agy_server_status_running(stdout: &str) -> bool {
+    let lower = stdout.to_lowercase();
+    if lower.contains("not running") || lower.contains("stopped") || lower.contains("inactive") {
+        return false;
+    }
+    lower.contains("running") || lower.contains("active")
+}
+
+fn cached_agy_shared_server_running() -> Option<bool> {
+    let guard = AGY_SHARED_SERVER_CACHE.lock().ok()?;
+    let entry = guard.as_ref()?;
+    if entry.checked_at.elapsed() < AGY_SHARED_SERVER_CACHE_TTL {
+        Some(entry.running)
+    } else {
+        None
+    }
+}
+
+fn set_agy_shared_server_cache(running: bool) {
+    if let Ok(mut guard) = AGY_SHARED_SERVER_CACHE.lock() {
+        *guard = Some(AgySharedServerCache {
+            running,
+            checked_at: Instant::now(),
+        });
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum AiError {
@@ -147,6 +197,9 @@ pub struct AiConfig {
     pub provider: AiProviderKind,
     #[serde(default)]
     pub model: String,
+    /// Optional dedicated fast model for <30s Drop Triage (e.g. `gemini-2.5-flash`, `claude-haiku-4-5`, `gpt-4.1-mini`).
+    #[serde(default)]
+    pub triage_model: String,
     #[serde(default)]
     pub gemini_api_key: String,
     #[serde(default)]
@@ -166,6 +219,7 @@ impl Default for AiConfig {
         Self {
             provider: AiProviderKind::AntigravityCli,
             model: String::new(),
+            triage_model: String::new(),
             gemini_api_key: String::new(),
             anthropic_api_key: String::new(),
             openai_api_key: String::new(),
@@ -187,6 +241,9 @@ pub struct AiPublicStatus {
     pub provider_label: String,
     /// Raw custom model override (empty string when using the provider's default model).
     pub model: String,
+    /// Optional dedicated fast triage model override.
+    #[serde(default)]
+    pub triage_model: String,
     /// Default model used by `provider` when `model` is empty.
     pub default_model: String,
     pub response_language: String,
@@ -204,6 +261,7 @@ pub struct AiPublicStatus {
 pub struct AiConfigUpdate {
     pub provider: Option<AiProviderKind>,
     pub model: Option<String>,
+    pub triage_model: Option<String>,
     pub gemini_api_key: Option<String>,
     pub anthropic_api_key: Option<String>,
     pub openai_api_key: Option<String>,
@@ -213,6 +271,14 @@ pub struct AiConfigUpdate {
 impl AiConfig {
     pub fn apply_update(&mut self, upd: AiConfigUpdate) -> Result<(), AiError> {
         let next_model = match upd.model {
+            Some(m) => {
+                let trimmed = m.trim().to_string();
+                validate_model_name(&trimmed)?;
+                Some(trimmed)
+            }
+            None => None,
+        };
+        let next_triage_model = match upd.triage_model {
             Some(m) => {
                 let trimmed = m.trim().to_string();
                 validate_model_name(&trimmed)?;
@@ -230,6 +296,11 @@ impl AiConfig {
             self.model = m;
         } else if provider_changed {
             self.model.clear();
+        }
+        if let Some(tm) = next_triage_model {
+            self.triage_model = tm;
+        } else if provider_changed {
+            self.triage_model.clear();
         }
         if let Some(k) = upd.gemini_api_key {
             let trimmed = k.trim();
@@ -267,6 +338,16 @@ impl AiConfig {
         }
     }
 
+    pub fn effective_model_for_tier(&self, tier: AiCallTier) -> String {
+        if tier == AiCallTier::FastTriage {
+            let tm = self.triage_model.trim();
+            if !tm.is_empty() {
+                return tm.to_string();
+            }
+        }
+        self.effective_model()
+    }
+
     pub fn resolve_cli_path(&self, kind: AiProviderKind) -> Option<PathBuf> {
         let env_var = kind.cli_env_var_name()?;
         if let Ok(raw) = std::env::var(env_var) {
@@ -300,6 +381,7 @@ impl AiConfig {
             provider: self.provider,
             provider_label: self.provider.display_name().to_string(),
             model: self.model.trim().to_string(),
+            triage_model: self.triage_model.trim().to_string(),
             default_model: self.provider.default_model().to_string(),
             response_language: self.response_language.clone(),
             configured,
@@ -852,30 +934,98 @@ async fn run_ai_raw(
     user_prompt: &str,
     image_path: Option<&Path>,
     timeout_secs: u64,
+    tier: AiCallTier,
 ) -> Result<String, AiError> {
     validate_model_name(config.model.trim())?;
-    validate_model_name(&config.effective_model())?;
+    validate_model_name(config.triage_model.trim())?;
+    validate_model_name(&config.effective_model_for_tier(tier))?;
 
     match config.provider {
         AiProviderKind::AntigravityCli => {
-            run_antigravity_cli(config, system_prompt, user_prompt, image_path, timeout_secs).await
+            run_antigravity_cli(
+                config,
+                system_prompt,
+                user_prompt,
+                image_path,
+                timeout_secs,
+                tier,
+            )
+            .await
         }
         AiProviderKind::ClaudeCli => {
-            run_claude_cli(config, system_prompt, user_prompt, image_path, timeout_secs).await
+            run_claude_cli(
+                config,
+                system_prompt,
+                user_prompt,
+                image_path,
+                timeout_secs,
+                tier,
+            )
+            .await
         }
         AiProviderKind::CodexCli => {
-            run_codex_cli(config, system_prompt, user_prompt, image_path, timeout_secs).await
+            run_codex_cli(
+                config,
+                system_prompt,
+                user_prompt,
+                image_path,
+                timeout_secs,
+                tier,
+            )
+            .await
         }
         AiProviderKind::GeminiApi => {
-            run_gemini_api(config, system_prompt, user_prompt, image_path, timeout_secs).await
+            run_gemini_api(
+                config,
+                system_prompt,
+                user_prompt,
+                image_path,
+                timeout_secs,
+                tier,
+            )
+            .await
         }
         AiProviderKind::AnthropicApi => {
-            run_anthropic_api(config, system_prompt, user_prompt, image_path, timeout_secs).await
+            run_anthropic_api(
+                config,
+                system_prompt,
+                user_prompt,
+                image_path,
+                timeout_secs,
+                tier,
+            )
+            .await
         }
         AiProviderKind::OpenAiApi => {
-            run_openai_api(config, system_prompt, user_prompt, image_path, timeout_secs).await
+            run_openai_api(
+                config,
+                system_prompt,
+                user_prompt,
+                image_path,
+                timeout_secs,
+                tier,
+            )
+            .await
         }
     }
+}
+
+async fn check_agy_shared_server_running(exe: &Path) -> bool {
+    let (mut cmd, _) = build_cli_command(exe);
+    cmd.args(["server", "status"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let ok = match tokio::time::timeout(Duration::from_secs(2), cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            parse_agy_server_status_running(&stdout)
+        }
+        _ => false,
+    };
+    set_agy_shared_server_cache(ok);
+    ok
 }
 
 async fn run_antigravity_cli(
@@ -884,23 +1034,44 @@ async fn run_antigravity_cli(
     user_prompt: &str,
     image_path: Option<&Path>,
     timeout_secs: u64,
+    tier: AiCallTier,
 ) -> Result<String, AiError> {
     let exe = config
         .resolve_cli_path(AiProviderKind::AntigravityCli)
         .ok_or_else(|| AiError::CliNotFound {
             binary: "agy".to_string(),
         })?;
-    run_antigravity_cli_with_exe(
+    let model = if tier == AiCallTier::FastTriage && !config.triage_model.trim().is_empty() {
+        config.triage_model.trim()
+    } else {
+        config.model.trim()
+    };
+    let use_shared_server = match cached_agy_shared_server_running() {
+        Some(cached) => cached,
+        None => check_agy_shared_server_running(&exe).await,
+    };
+    let effort = match tier {
+        AiCallTier::FastTriage => Some("low"),
+        AiCallTier::Strategist => Some("medium"),
+    };
+    let res = run_antigravity_cli_with_opts(
         &exe,
-        config.model.trim(),
+        model,
         system_prompt,
         user_prompt,
         image_path,
         timeout_secs,
+        effort,
+        use_shared_server,
     )
-    .await
+    .await;
+    if use_shared_server && res.is_err() {
+        set_agy_shared_server_cache(false);
+    }
+    res
 }
 
+#[cfg(test)]
 pub(crate) async fn run_antigravity_cli_with_exe(
     exe: &Path,
     model: &str,
@@ -908,6 +1079,30 @@ pub(crate) async fn run_antigravity_cli_with_exe(
     user_prompt: &str,
     image_path: Option<&Path>,
     timeout_secs: u64,
+) -> Result<String, AiError> {
+    run_antigravity_cli_with_opts(
+        exe,
+        model,
+        system_prompt,
+        user_prompt,
+        image_path,
+        timeout_secs,
+        None,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_antigravity_cli_with_opts(
+    exe: &Path,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    image_path: Option<&Path>,
+    timeout_secs: u64,
+    effort: Option<&str>,
+    use_shared_server: bool,
 ) -> Result<String, AiError> {
     let (vision_img, work_dir_guard) = prepare_cli_workdir(image_path)?;
     let work_dir = work_dir_guard.dir();
@@ -918,10 +1113,15 @@ pub(crate) async fn run_antigravity_cli_with_exe(
         "--output-format",
         "json",
         "--disable-slash-commands",
-        "--no-server",
         "--print-timeout",
         &format!("{timeout_secs}s"),
     ]);
+    if !use_shared_server {
+        cmd.arg("--no-server");
+    }
+    if let Some(eff) = effort {
+        cmd.args(["--effort", eff]);
+    }
 
     if let Some(effective_img) = vision_img {
         cmd.arg("--add-dir").arg(work_dir);
@@ -992,15 +1192,21 @@ async fn run_claude_cli(
     user_prompt: &str,
     image_path: Option<&Path>,
     timeout_secs: u64,
+    tier: AiCallTier,
 ) -> Result<String, AiError> {
     let exe = config
         .resolve_cli_path(AiProviderKind::ClaudeCli)
         .ok_or_else(|| AiError::CliNotFound {
             binary: "claude".to_string(),
         })?;
+    let model = if tier == AiCallTier::FastTriage && !config.triage_model.trim().is_empty() {
+        config.triage_model.trim()
+    } else {
+        config.model.trim()
+    };
     run_claude_cli_with_exe(
         &exe,
-        config.model.trim(),
+        model,
         system_prompt,
         user_prompt,
         image_path,
@@ -1086,15 +1292,21 @@ async fn run_codex_cli(
     user_prompt: &str,
     image_path: Option<&Path>,
     timeout_secs: u64,
+    tier: AiCallTier,
 ) -> Result<String, AiError> {
     let exe = config
         .resolve_cli_path(AiProviderKind::CodexCli)
         .ok_or_else(|| AiError::CliNotFound {
             binary: "codex".to_string(),
         })?;
+    let model = if tier == AiCallTier::FastTriage && !config.triage_model.trim().is_empty() {
+        config.triage_model.trim()
+    } else {
+        config.model.trim()
+    };
     run_codex_cli_with_exe(
         &exe,
-        config.model.trim(),
+        model,
         system_prompt,
         user_prompt,
         image_path,
@@ -1148,6 +1360,7 @@ async fn run_gemini_api(
     user_prompt: &str,
     image_path: Option<&Path>,
     timeout_secs: u64,
+    tier: AiCallTier,
 ) -> Result<String, AiError> {
     let key = config.gemini_api_key.trim();
     if key.is_empty() {
@@ -1155,7 +1368,7 @@ async fn run_gemini_api(
             provider: "Gemini".to_string(),
         });
     }
-    let model = config.effective_model();
+    let model = config.effective_model_for_tier(tier);
     let url =
         format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
 
@@ -1208,6 +1421,7 @@ async fn run_anthropic_api(
     user_prompt: &str,
     image_path: Option<&Path>,
     timeout_secs: u64,
+    tier: AiCallTier,
 ) -> Result<String, AiError> {
     let key = config.anthropic_api_key.trim();
     if key.is_empty() {
@@ -1215,7 +1429,12 @@ async fn run_anthropic_api(
             provider: "Anthropic Claude".to_string(),
         });
     }
-    let model = config.effective_model();
+    let model = config.effective_model_for_tier(tier);
+    let max_tokens = if tier == AiCallTier::FastTriage {
+        900
+    } else {
+        2048
+    };
     let mut content = vec![serde_json::json!({ "type": "text", "text": user_prompt })];
     if let Some(img) = image_path {
         let (bytes, mime) = validate_vision_image(img)?;
@@ -1231,7 +1450,7 @@ async fn run_anthropic_api(
 
     let body = serde_json::json!({
         "model": model,
-        "max_tokens": 2048,
+        "max_tokens": max_tokens,
         "system": system_prompt,
         "messages": [{ "role": "user", "content": content }],
     });
@@ -1266,6 +1485,7 @@ async fn run_openai_api(
     user_prompt: &str,
     image_path: Option<&Path>,
     timeout_secs: u64,
+    tier: AiCallTier,
 ) -> Result<String, AiError> {
     let key = config.openai_api_key.trim();
     if key.is_empty() {
@@ -1273,7 +1493,7 @@ async fn run_openai_api(
             provider: "OpenAI".to_string(),
         });
     }
-    let model = config.effective_model();
+    let model = config.effective_model_for_tier(tier);
     let user_content: serde_json::Value = if let Some(img) = image_path {
         let (bytes, mime) = validate_vision_image(img)?;
         let data_uri = format!("data:{mime};base64,{}", STANDARD.encode(bytes));
@@ -1332,6 +1552,7 @@ pub async fn test_ai_connection(config: &AiConfig) -> Result<AiTestResult, AiErr
         "Ping ExileTome AI connection check.",
         None,
         AI_TEST_TIMEOUT_SECS,
+        AiCallTier::FastTriage,
     )
     .await?;
     let val = extract_json_object(&raw)?;
@@ -1360,11 +1581,13 @@ pub struct StrategistReply {
     pub ready_to_lock: bool,
 }
 
-/// Runs a strategic build coaching / onboarding turn using the character's live state + Ledger.
+/// Runs a strategic build coaching / onboarding turn using the character's live state,
+/// real official PoE 2 passive skill tree frontier, and persistent Ledger.
 pub async fn run_strategist_chat(
     config: &AiConfig,
     snapshot: &LiveCharacterSnapshot,
     ledger: &CharacterLedger,
+    tree: &SkillTreeGraph,
     user_message: &str,
     is_initial_setup: bool,
 ) -> Result<StrategistReply, AiError> {
@@ -1376,8 +1599,12 @@ pub async fn run_strategist_chat(
 
     let system_prompt = format!(
         r#"You are ExileTome's Path of Exile 2 Build Strategist. {lang_rule}
-You ALWAYS reason from the player's actual live character state (passives, ascendancy, gear, resistances, gems) and persistent Build Ledger.
-Never invent stats the player does not have. Keep prose short, actionable, and honest.
+You ALWAYS reason from the player's actual live character state (real GGG passive graph, ascendancy, socketed jewels, gear, resistances, gems) and persistent Build Ledger.
+CRITICAL GROUNDING RULES:
+1. NEVER invent or hallucinate passive node names!
+2. EVERY entry in `passive_roadmap` MUST use an EXACT `node_id` from `live_context.passive_graph.reachable_unallocated_ascendancy` or `live_context.passive_graph.reachable_unallocated_main`!
+3. NEVER recommend a passive node that is already in `allocated_ascendancy`, `allocated_notables_and_jewels`, or `planned_passive_ids`!
+4. Give 4-6 real, reachable next passive options (sorted by strategic impact & hop efficiency) so the player can pick their next step and re-analyze.
 
 Return ONLY a single valid JSON object matching this exact schema:
 {{
@@ -1399,11 +1626,11 @@ Return ONLY a single valid JSON object matching this exact schema:
     "strategy_summary": "3-sentence durable memory note for future sessions",
     "passive_roadmap": [
       {{
-        "id": "short-slug",
-        "name_pt": "Portuguese passive/ascendancy name",
-        "name_en": "English passive/ascendancy name",
-        "kind": "passive or ascendancy",
-        "reason": "Short reason why next",
+        "id": "EXACT node_id from reachable_unallocated_* (e.g. AscendancyDruid1Notable8 or area_of_effect23)",
+        "name_pt": "Portuguese passive/ascendancy name (or canonical EN if untranslated)",
+        "name_en": "EXACT English name_en from reachable_unallocated_*",
+        "kind": "notable | keystone | jewel | ascendancy",
+        "reason": "Short concrete reason why next",
         "priority": 1,
         "completed": false
       }}
@@ -1428,17 +1655,17 @@ Return ONLY a single valid JSON object matching this exact schema:
 }}
 
 Rules:
-- If `is_initial_setup` is true and no build path is locked yet, diagnose the player's exact current build, propose 2-3 viable build paths in `suggested_paths`, and ask which path/goal they want (set `setup_completed: false` until they confirm).
-- Once the player confirms a path or asks to lock/update the plan, populate `passive_roadmap` (next 5-8 unallocated passives/ascendancies in exact order), `slot_priorities` (top 4-6 weakest slots), `gem_plan`, `strategy_summary`, and set `setup_completed: true`.
+- If `is_initial_setup` is true and no build path is locked yet, diagnose the player's exact current build, propose 3 viable build paths in `suggested_paths`, and ask which path/goal they want (set `setup_completed: false` until they confirm).
+- Once the player confirms a path or asks to lock/update the plan, populate `passive_roadmap` (4-6 real reachable unallocated `node_id`s from `passive_graph`), `slot_priorities` (top 4-6 weakest slots), `gem_plan`, `strategy_summary`, and set `setup_completed: true`.
 - Omit or set null on any `ledger_patch` fields that should stay unchanged."#
     );
 
-    let ctx = build_ai_context_json(snapshot, ledger);
+    let ctx = build_ai_context_json_with_tree(snapshot, ledger, tree);
     let recent_chat: Vec<serde_json::Value> = ledger
         .chat_history
         .iter()
         .rev()
-        .take(8)
+        .take(6)
         .rev()
         .map(|m| serde_json::json!({ "role": m.role, "content": m.content }))
         .collect();
@@ -1457,12 +1684,151 @@ Rules:
         &user_prompt,
         None,
         AI_TURN_TIMEOUT_SECS,
+        AiCallTier::Strategist,
     )
     .await?;
     let val = extract_json_object(&raw)?;
-    let parsed: StrategistReply = serde_json::from_value(val)
+    let mut parsed: StrategistReply = serde_json::from_value(val)
         .map_err(|e| AiError::InvalidResponse(format!("Strategist JSON shape mismatch: {e}")))?;
+
+    if let Some(ref mut patch) = parsed.ledger_patch {
+        validate_strategist_roadmap_patch(patch, snapshot, ledger, tree);
+    }
+
     Ok(parsed)
+}
+
+pub(crate) fn validate_strategist_roadmap_patch(
+    patch: &mut LedgerPatch,
+    snapshot: &LiveCharacterSnapshot,
+    ledger: &CharacterLedger,
+    tree: &SkillTreeGraph,
+) {
+    if let Some(mut raw_roadmap) = patch.passive_roadmap.take() {
+        if !raw_roadmap.is_empty() {
+            for rec in &mut raw_roadmap {
+                rec.completed = false;
+            }
+            let planned_ids: &[String] =
+                if is_archetype_switch(&ledger.archetype, patch.archetype.as_deref()) {
+                    &[]
+                } else {
+                    &ledger.planned_passive_ids
+                };
+            patch.passive_roadmap =
+                Some(tree.validate_recommendations(raw_roadmap, snapshot, planned_ids, 4));
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct PassiveOptionsAiPayload {
+    #[serde(default)]
+    options: Vec<PassiveRecommendation>,
+    #[serde(default)]
+    decision_note: Option<String>,
+}
+
+/// Fast (<30s) passive frontier re-analysis: given the player's updated tree (e.g. right after
+/// choosing a passive option or allocating a node in-game), ranks the top 4-6 REAL reachable
+/// unallocated Notables/Keystones/Jewel Sockets/Ascendancy nodes from the official GGG graph.
+pub async fn run_passive_options_reanalysis(
+    config: &AiConfig,
+    snapshot: &LiveCharacterSnapshot,
+    ledger: &CharacterLedger,
+    tree: &SkillTreeGraph,
+    chosen_node_ids: &[String],
+    note: Option<&str>,
+) -> Result<(Vec<PassiveRecommendation>, Option<String>), AiError> {
+    let lang_rule = if config.response_language == "pt-BR" {
+        "Write each `reason` and `decision_note` in crisp Brazilian Portuguese (pt-BR)."
+    } else {
+        "Write each `reason` and `decision_note` in crisp English."
+    };
+
+    let frontier = tree.compute_frontier(snapshot, chosen_node_ids, 8, 8);
+    let rubric = build_compact_triage_rubric_json(snapshot, ledger);
+
+    let asc_candidates: Vec<serde_json::Value> = frontier
+        .reachable_ascendancy
+        .iter()
+        .take(8)
+        .map(|r| {
+            serde_json::json!({
+                "node_id": r.node_id,
+                "name_en": r.name_en,
+                "hop_cost": r.hop_cost,
+                "stats": r.stats,
+            })
+        })
+        .collect();
+    let main_candidates: Vec<serde_json::Value> = frontier
+        .reachable_main
+        .iter()
+        .take(28)
+        .map(|r| {
+            serde_json::json!({
+                "node_id": r.node_id,
+                "kind": r.kind,
+                "name_en": r.name_en,
+                "hop_cost": r.hop_cost,
+                "stats": r.stats,
+            })
+        })
+        .collect();
+
+    let system_prompt = format!(
+        r#"You are ExileTome's fast PoE 2 Passive Tree Planner. {lang_rule}
+Pick the 5 best NEXT passive options strictly from the provided `reachable_ascendancy` and `reachable_main` candidate lists (use EXACT `node_id` and `name_en`; NEVER invent nodes). Balance hop efficiency, survivability gaps, and build DPS scaling.
+
+Return ONLY valid JSON:
+{{
+  "options": [
+    {{
+      "id": "EXACT node_id",
+      "name_pt": "Portuguese name (or exact name_en)",
+      "name_en": "EXACT name_en",
+      "kind": "ascendancy | keystone | notable | jewel",
+      "reason": "1 concise sentence explaining impact & synergy",
+      "priority": 1,
+      "completed": false
+    }}
+  ],
+  "decision_note": "Optional 1-sentence note on the updated passive direction"
+}}"#
+    );
+
+    let user_prompt = serde_json::json!({
+        "rubric": rubric,
+        "recently_chosen": chosen_node_ids,
+        "trigger_note": note,
+        "jewel_sockets": frontier.jewel_sockets.iter().map(|js| serde_json::json!({
+            "node_id": js.node_id,
+            "socketed": js.socketed_jewel.as_ref().map(|j| &j.name),
+        })).collect::<Vec<_>>(),
+        "reachable_ascendancy": asc_candidates,
+        "reachable_main": main_candidates,
+    })
+    .to_string();
+
+    let raw = run_ai_raw(
+        config,
+        &system_prompt,
+        &user_prompt,
+        None,
+        AI_TRIAGE_TIMEOUT_SECS,
+        AiCallTier::FastTriage,
+    )
+    .await?;
+    let val = extract_json_object(&raw)?;
+    let mut parsed: PassiveOptionsAiPayload = serde_json::from_value(val)
+        .map_err(|e| AiError::InvalidResponse(format!("Passive reanalysis JSON mismatch: {e}")))?;
+
+    for rec in &mut parsed.options {
+        rec.completed = false;
+    }
+    let validated = tree.validate_recommendations(parsed.options, snapshot, chosen_node_ids, 4);
+    Ok((validated, parsed.decision_note))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1477,8 +1843,124 @@ struct DropEvalAiPayload {
     ledger_patch: Option<LedgerPatch>,
 }
 
-/// Evaluates ANY captured PoE 2 item (equipment, gem, waystone, rune, currency, relic)
-/// strategically against the player's current equipped slot, resistance gaps, and Build Ledger.
+pub(crate) fn equipped_context_and_label(
+    snapshot: &LiveCharacterSnapshot,
+    slot: &GearSlot,
+) -> (serde_json::Value, Option<String>) {
+    match slot {
+        GearSlot::Ring1 | GearSlot::Ring2 => {
+            let r1 = snapshot.equipped_items.get("Ring1");
+            let r2 = snapshot.equipped_items.get("Ring2");
+            let lbl = match (r1, r2) {
+                (Some(a), Some(b)) => Some(format!("{} / {}", a.name, b.name)),
+                (Some(a), None) => Some(a.name.clone()),
+                (None, Some(b)) => Some(b.name.clone()),
+                (None, None) => None,
+            };
+            (serde_json::json!({ "Ring1": r1, "Ring2": r2 }), lbl)
+        }
+        GearSlot::Charm | GearSlot::Charm2 | GearSlot::Charm3 => {
+            let charms: Vec<(&String, &crate::models::EquippedItem)> = snapshot
+                .equipped_items
+                .iter()
+                .filter(|(k, _)| k.starts_with("Charm"))
+                .collect();
+            let lbl = if charms.is_empty() {
+                None
+            } else {
+                Some(
+                    charms
+                        .iter()
+                        .map(|(_, v)| v.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" / "),
+                )
+            };
+            (
+                serde_json::json!({ "equipped_charms": charms, "charm_slot_capacity": snapshot.charm_slot_capacity() }),
+                lbl,
+            )
+        }
+        GearSlot::Jewel => {
+            let lbl = if snapshot.socketed_jewels.is_empty() {
+                None
+            } else {
+                Some(
+                    snapshot
+                        .socketed_jewels
+                        .values()
+                        .map(|j| j.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" / "),
+                )
+            };
+            (
+                serde_json::json!({ "socketed_jewels": snapshot.socketed_jewels }),
+                lbl,
+            )
+        }
+        GearSlot::Unknown => (serde_json::Value::Null, None),
+        other => {
+            let eq = snapshot.equipped_items.get(other.as_key());
+            (serde_json::json!(eq), eq.map(|it| it.name.clone()))
+        }
+    }
+}
+
+pub(crate) fn build_vision_scan_user_prompt(
+    snapshot: &LiveCharacterSnapshot,
+    ledger: &CharacterLedger,
+) -> String {
+    let rubric = build_compact_triage_rubric_json(snapshot, ledger);
+    let equipped_compact: BTreeMap<&str, serde_json::Value> = snapshot
+        .equipped_items
+        .iter()
+        .map(|(slot, it)| {
+            (
+                slot.as_str(),
+                serde_json::json!({
+                    "name": it.name,
+                    "base_type": it.base_type,
+                    "rarity": it.rarity,
+                    "item_level": it.item_level,
+                    "quality": it.quality,
+                    "sockets": it.sockets,
+                    "implicits": it.implicits,
+                    "explicits": it.explicits,
+                    "runes": it.runes_and_enchants,
+                }),
+            )
+        })
+        .collect();
+    let jewels_compact: BTreeMap<&str, serde_json::Value> = snapshot
+        .socketed_jewels
+        .iter()
+        .map(|(socket_id, j)| {
+            (
+                socket_id.as_str(),
+                serde_json::json!({
+                    "name": j.name,
+                    "base_type": j.base_type,
+                    "rarity": j.rarity,
+                    "item_level": j.item_level,
+                    "implicits": j.implicits,
+                    "explicits": j.explicits,
+                }),
+            )
+        })
+        .collect();
+
+    serde_json::json!({
+        "rubric": rubric,
+        "equipped_items": equipped_compact,
+        "socketed_jewels": jewels_compact,
+        "task": "Extract the visible PoE 2 hovered item/gem tooltip from the screenshot and evaluate it for this build against the matching slot in equipped_items or socketed_jewels."
+    })
+    .to_string()
+}
+
+/// Fast (<30s) strategic drop evaluation against the player's compact Build Rubric and
+/// matching equipped slot(s) (handles Rings, multi-Charms, and socketed Jewels).
 pub async fn run_ai_evaluate_drop(
     config: &AiConfig,
     snapshot: &LiveCharacterSnapshot,
@@ -1491,34 +1973,28 @@ pub async fn run_ai_evaluate_drop(
         "Write headline, comparison bullets, and reasoning in concise English."
     };
 
-    let current_slot_item = if candidate.slot != GearSlot::Unknown {
-        snapshot.equipped_items.get(candidate.slot.as_key())
-    } else {
-        None
-    };
+    let (equipped_context, equipped_label) = equipped_context_and_label(snapshot, &candidate.slot);
 
     let system_prompt = format!(
-        r#"You are ExileTome's strategic Path of Exile 2 item evaluator. {lang_rule}
-Compare the candidate drop/stash item against:
-1. The player's chosen build archetype & Ledger priorities.
-2. The currently equipped item in the matching slot (if equipment).
-3. Current resistance/life/level gaps (e.g., flag attack-only mods on spell builds!).
+        r#"You are ExileTome's fast strategic Path of Exile 2 item evaluator. {lang_rule}
+Compare the candidate item against the player's Build Rubric, resistance/life gaps, and currently equipped item(s) in the matching slot.
+Flag dead mods (e.g. attack-only mods on spell builds) and note empty charm/jewel sockets.
 
-Return ONLY a valid JSON object matching this exact schema:
+Return ONLY valid JSON:
 {{
   "verdict": "UPGRADE" | "CRAFT" | "KEEP" | "SELL",
   "score": 0..100,
   "headline": "Short 5-9 word verdict headline",
-  "comparison": ["+2 Physical Spells vs +1 equipped", "+24% Lightning Res fixes 0% hole", "Loses 12% Mana Regen"],
-  "reasoning": "2 crisp sentences explaining the exact strategic call.",
+  "comparison": ["+2 Physical Spells vs +1 equipped", "+24% Lightning Res fixes hole", "Loses 12% Mana Regen"],
+  "reasoning": "1-2 crisp sentences explaining the exact call.",
   "ledger_patch": null
 }}"#
     );
 
-    let ctx = build_ai_context_json(snapshot, ledger);
+    let rubric = build_compact_triage_rubric_json(snapshot, ledger);
     let user_prompt = serde_json::json!({
-        "live_context": ctx,
-        "currently_equipped_in_slot": current_slot_item,
+        "rubric": rubric,
+        "currently_equipped_in_slot": equipped_context,
         "candidate_item": {
             "category": candidate.category,
             "slot": candidate.slot,
@@ -1542,7 +2018,8 @@ Return ONLY a valid JSON object matching this exact schema:
         &system_prompt,
         &user_prompt,
         None,
-        AI_TURN_TIMEOUT_SECS,
+        AI_TRIAGE_TIMEOUT_SECS,
+        AiCallTier::FastTriage,
     )
     .await?;
     let val = extract_json_object(&raw)?;
@@ -1557,9 +2034,10 @@ Return ONLY a valid JSON object matching this exact schema:
         headline: payload.headline,
         comparison: payload.comparison,
         reasoning: payload.reasoning,
-        equipped_item_name: current_slot_item.map(|it| it.name.clone()),
+        equipped_item_name: equipped_label,
         evaluated_by: config.provider.display_name().to_string(),
         evaluated_at: Utc::now(),
+        from_cache: false,
     };
 
     Ok((eval, payload.ledger_patch))
@@ -1638,19 +2116,15 @@ Return ONLY a valid JSON object matching this exact schema:
 If no PoE 2 tooltip is visible in the screenshot, set `item_detected: false`, `verdict: "KEEP"`, `score: 0`, and explain briefly in `headline`."#
     );
 
-    let ctx = build_ai_context_json(snapshot, ledger);
-    let user_prompt = serde_json::json!({
-        "live_context": ctx,
-        "task": "Extract the visible PoE 2 hovered item/gem tooltip from the screenshot and evaluate it for this build."
-    })
-    .to_string();
+    let user_prompt = build_vision_scan_user_prompt(snapshot, ledger);
 
     let raw = run_ai_raw(
         config,
         &system_prompt,
         &user_prompt,
         Some(image_path),
-        AI_TURN_TIMEOUT_SECS,
+        AI_TRIAGE_TIMEOUT_SECS + 15,
+        AiCallTier::FastTriage,
     )
     .await?;
     let val = extract_json_object(&raw)?;
@@ -1712,14 +2186,7 @@ If no PoE 2 tooltip is visible in the screenshot, set `item_detected: false`, `v
         captured_at: Utc::now(),
     };
 
-    let equipped_name = if slot != GearSlot::Unknown {
-        snapshot
-            .equipped_items
-            .get(slot.as_key())
-            .map(|it| it.name.clone())
-    } else {
-        None
-    };
+    let (_, equipped_name) = equipped_context_and_label(snapshot, &slot);
 
     Ok(EvaluatedDrop {
         id: format!("eval-{:08x}", rand::random::<u32>()),
@@ -1732,5 +2199,6 @@ If no PoE 2 tooltip is visible in the screenshot, set `item_detected: false`, `v
         equipped_item_name: equipped_name,
         evaluated_by: format!("{} (Vision)", config.provider.display_name()),
         evaluated_at: Utc::now(),
+        from_cache: false,
     })
 }

@@ -12,10 +12,13 @@ import {
   CharacterLedger,
   EquippedItem,
   EvaluatedDrop,
+  GnomeBridgeStatus,
   LevelUpAlertPayload,
   LiveCharacterSnapshot,
   OverlayMode,
+  PassiveFrontierResponse,
   RuntimeStatus,
+  SkillTreeStatus,
 } from './types';
 
 export const LOCAL_API_BASE = 'http://127.0.0.1:48721';
@@ -142,8 +145,87 @@ export async function removeEquippedItem(slot: string): Promise<void> {
   await apiJson(`/api/loadout/item/${encodeURIComponent(slot)}`, { method: 'DELETE' });
 }
 
+export async function removeSocketedJewel(socketId: string): Promise<void> {
+  await apiJson(`/api/loadout/jewel/${encodeURIComponent(socketId)}`, { method: 'DELETE' });
+}
+
 export async function removeCapturedGem(gemId: string): Promise<void> {
   await apiJson(`/api/loadout/gem/${encodeURIComponent(gemId)}`, { method: 'DELETE' });
+}
+
+export async function fetchPassivesFrontier(): Promise<PassiveFrontierResponse> {
+  return apiJson<PassiveFrontierResponse>('/api/passives/frontier');
+}
+
+export async function refreshSkillTreeFromGgg(): Promise<{
+  refreshed: boolean;
+  tree: SkillTreeStatus;
+}> {
+  return apiJson('/api/passives/refresh-tree', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function choosePassiveOption(
+  passiveId: string,
+  reanalyze = true,
+): Promise<{
+  chosen_id: string;
+  reanalyzed: boolean;
+  ai_note: string | null;
+  ledger: CharacterLedger;
+}> {
+  return apiJson(`/api/ledger/passive/${encodeURIComponent(passiveId)}/choose`, {
+    method: 'POST',
+    body: JSON.stringify({ reanalyze }),
+  });
+}
+
+export async function reanalyzePassives(
+  note?: string,
+): Promise<{ reanalyzed: boolean; ledger: CharacterLedger }> {
+  return apiJson('/api/ledger/passives/reanalyze', {
+    method: 'POST',
+    body: JSON.stringify({ note: note || null }),
+  });
+}
+
+export async function holdTriageDrop(evalId: string): Promise<CharacterLedger> {
+  return apiJson<CharacterLedger>(`/api/ledger/triage/${encodeURIComponent(evalId)}/hold`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function equipHeldDrop(
+  evalId: string,
+  slotOverride?: string,
+): Promise<{ snapshot: LiveCharacterSnapshot; ledger: CharacterLedger }> {
+  return apiJson(`/api/ledger/held/${encodeURIComponent(evalId)}/equip`, {
+    method: 'POST',
+    body: JSON.stringify({ slot_override: slotOverride || null }),
+  });
+}
+
+export async function deleteHeldDrop(evalId: string): Promise<CharacterLedger> {
+  return apiJson<CharacterLedger>(`/api/ledger/held/${encodeURIComponent(evalId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function clearEvalCache(): Promise<{ cleared: boolean }> {
+  return apiJson('/api/cache/clear', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function installGnomeOverlayBridge(): Promise<GnomeBridgeStatus> {
+  return apiJson<GnomeBridgeStatus>('/api/overlay/gnome-bridge/install', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
 }
 
 export async function exportBuildPlanner(buildName?: string): Promise<{

@@ -1,20 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, ClipboardCopy, Layers, Radio, X } from 'lucide-react';
+import { Camera, Check, Layers, RefreshCw, X } from 'lucide-react';
 import {
   captureClipboardItem,
+  choosePassiveOption,
+  deleteHeldDrop,
   deleteTriageDrop,
+  equipHeldDrop,
   equipTriageDrop,
   evaluateVisionImageBase64,
   fetchLedger,
   fetchSnapshot,
   fetchStatus,
+  holdTriageDrop,
   openOverlayWindow,
   removeEquippedItem,
+  removeSocketedJewel,
   scanScreenNow,
   setCaptureMode,
-  setClipboardWatcher,
   subscribeLiveEvents,
-  toggleLedgerPassive,
   updateAiConfig,
 } from '../api';
 import { COPY } from '../i18n';
@@ -40,8 +43,10 @@ import { TriagePanel } from './TriagePanel';
 
 /**
  * Dedicated Resizable 2nd-Screen Monitor Companion Cockpit (`?view=second-screen`).
- * Completely distinct from the translucent Overlay: 3-column zero-scroll live-mapping board
- * (Paperdoll + Permanent Route & Gems + AI Drop Triage) so you never click tabs mid-map!
+ * 3-column zero-scroll live-mapping board:
+ * - Col 1: Paperdoll + Multi-Charm + Jewels + inline "Atualizar Equipamentos"
+ * - Col 2: Interactive Next Passives (with real GGG hop cost & click to choose/reanalyze) + Gems
+ * - Col 3: Parallel AI Drop Triage + Holding (`Segurados`) mini-tabs
  */
 export function SecondScreenHud() {
   const [lang, setLang] = useState<Language>(readStoredLang);
@@ -50,6 +55,8 @@ export function SecondScreenHud() {
   const [ledger, setLedger] = useState<CharacterLedger | null>(null);
   const [weaponSet, setWeaponSet] = useState<1 | 2>(1);
   const [inspectedSlot, setInspectedSlot] = useState<GearSlot | null>(null);
+  const [inspectedJewelSocket, setInspectedJewelSocket] = useState<string | null>(null);
+  const [triageTab, setTriageTab] = useState<'triage' | 'held'>('triage');
   const [evaluatingLabel, setEvaluatingLabel] = useState<string | null>(null);
   const [highlightTarget, setHighlightTarget] = useState<{ slot: GearSlot | null; score: number | null }>({
     slot: null,
@@ -57,7 +64,7 @@ export function SecondScreenHud() {
   });
   const [busy, setBusy] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
-  const [pasteSlot, setPasteSlot] = useState<GearSlot | undefined>(undefined);
+  const [pasteSlot, setPasteSlot] = useState<string | undefined>(undefined);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const statusSeqRef = useRef(0);
@@ -123,6 +130,7 @@ export function SecondScreenHud() {
       onEvaluatingDrop: (info) => {
         if (cancelled) return;
         setEvaluatingLabel(info.name);
+        setTriageTab('triage');
       },
       onDropEvaluated: () => {
         if (cancelled) return;
@@ -151,14 +159,17 @@ export function SecondScreenHud() {
   }, [showError]);
 
   useEffect(() => {
-    if (!inspectedSlot) return;
+    if (!inspectedSlot && !inspectedJewelSocket) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector('[role="dialog"]')) return;
-      if (e.key === 'Escape') setInspectedSlot(null);
+      if (e.key === 'Escape') {
+        setInspectedSlot(null);
+        setInspectedJewelSocket(null);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [inspectedSlot]);
+  }, [inspectedSlot, inspectedJewelSocket]);
 
   const handleHighlightSlot = useCallback((slot: GearSlot | null, score: number | null) => {
     setHighlightTarget((prev) =>
@@ -166,16 +177,25 @@ export function SecondScreenHud() {
     );
   }, []);
 
+  const socketedJewels = snapshot?.socketed_jewels ?? {};
   const vitals = useMemo(
-    () => computeGearVitals(snapshot?.equipped_items ?? {}),
-    [snapshot?.equipped_items],
+    () => computeGearVitals(snapshot?.equipped_items ?? {}, socketedJewels),
+    [snapshot?.equipped_items, socketedJewels],
+  );
+  const allocatedJewelSockets = useMemo(
+    () =>
+      Object.keys(snapshot?.allocated_passives ?? {})
+        .filter((id) => id.toLowerCase().includes('jewel_slot'))
+        .sort(),
+    [snapshot?.allocated_passives],
   );
   const char = snapshot?.character;
-  const roadmap = ledger?.passive_roadmap ?? [];
+  const roadmap = (ledger?.passive_roadmap ?? []).filter((r) => !r.completed);
   const gems = snapshot?.captured_gems ?? [];
   const drops = ledger?.triage_items ?? [];
-  const ctrlCOn = Boolean(status?.clipboard_watcher_enabled);
-  const captureMode: CaptureMode = status?.capture_mode ?? 'evaluate';
+  const heldDrops = ledger?.held_items ?? [];
+  const pendingItems = status?.pending_triage ?? [];
+  const updateGearMode = status?.capture_mode === 'equip';
 
   const resEntries: Array<{ key: 'fire' | 'cold' | 'lightning' | 'chaos'; label: string; value: number }> = [
     { key: 'fire', label: t.char.fire, value: vitals.fireRes },
@@ -183,20 +203,6 @@ export function SecondScreenHud() {
     { key: 'lightning', label: t.char.lightning, value: vitals.lightningRes },
     { key: 'chaos', label: t.char.chaos, value: vitals.chaosRes },
   ];
-
-  const handleToggleCtrlC = async () => {
-    if (!status) {
-      showError(t.toast.unavailable);
-      return;
-    }
-    try {
-      const next = await setClipboardWatcher(!status.clipboard_watcher_enabled);
-      statusSeqRef.current += 1;
-      setStatus((prev) => (prev ? { ...prev, clipboard_watcher_enabled: next } : prev));
-    } catch (err) {
-      showError(err instanceof Error ? err.message : String(err));
-    }
-  };
 
   const handleModeChange = async (mode: CaptureMode) => {
     try {
@@ -242,6 +248,22 @@ export function SecondScreenHud() {
     }
   };
 
+  const handleHold = async (id: string) => {
+    setBusy(true);
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const next = await holdTriageDrop(id);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(next);
+      }
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleDismiss = async (id: string) => {
     setBusy(true);
     const lSeq = ledgerSeqRef.current;
@@ -258,16 +280,56 @@ export function SecondScreenHud() {
     }
   };
 
-  const handleTogglePassive = async (id: string) => {
+  const handleEquipHeld = async (id: string) => {
+    setBusy(true);
+    const snSeq = snapSeqRef.current;
     const lSeq = ledgerSeqRef.current;
     try {
-      const next = await toggleLedgerPassive(id);
+      const res = await equipHeldDrop(id);
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
+        setSnapshot(res.snapshot);
+      }
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(res.ledger);
+      }
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteHeld = async (id: string) => {
+    setBusy(true);
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const next = await deleteHeldDrop(id);
       if (ledgerSeqRef.current === lSeq) {
         ledgerSeqRef.current += 1;
         setLedger(next);
       }
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleChoosePassive = async (id: string) => {
+    setBusy(true);
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const res = await choosePassiveOption(id, true);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(res.ledger);
+      }
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -282,6 +344,24 @@ export function SecondScreenHud() {
         setSnapshot(snap);
       }
       setInspectedSlot(null);
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveJewel = async (socketId: string) => {
+    setBusy(true);
+    const snSeq = snapSeqRef.current;
+    try {
+      await removeSocketedJewel(socketId);
+      const snap = await fetchSnapshot();
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
+        setSnapshot(snap);
+      }
+      setInspectedJewelSocket(null);
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -360,7 +440,7 @@ export function SecondScreenHud() {
 
   return (
     <div className="ss-root">
-      {/* Unified 2nd-Screen Live Header */}
+      {/* Unified 2nd-Screen Live Header (Zero confusing mode switches!) */}
       <header className="ss-header">
         <div className="ss-brand">
           <BrandCrest size={20} />
@@ -394,36 +474,6 @@ export function SecondScreenHud() {
         </div>
 
         <div className="ss-controls">
-          <div className="seg-pill" role="group" aria-label="Capture Mode">
-            <button
-              type="button"
-              className={captureMode === 'equip' ? 'is-active' : ''}
-              onClick={() => void handleModeChange('equip')}
-            >
-              {t.char.modeEquip}
-            </button>
-            <button
-              type="button"
-              className={captureMode === 'evaluate' ? 'is-active' : ''}
-              onClick={() => void handleModeChange('evaluate')}
-            >
-              {t.char.modeEval}
-            </button>
-          </div>
-
-          <button
-            type="button"
-            className={`btn-rpg btn-sm ${ctrlCOn ? 'btn-ok' : 'btn-gold'}`}
-            onClick={() => void handleToggleCtrlC()}
-          >
-            {ctrlCOn ? (
-              <Radio size={13} strokeWidth={2} aria-hidden="true" />
-            ) : (
-              <ClipboardCopy size={13} strokeWidth={1.75} aria-hidden="true" />
-            )}
-            <span>Ctrl+C</span>
-          </button>
-
           <button type="button" className="btn-rpg btn-sm" disabled={busy} onClick={() => void handleScan()}>
             <Camera size={13} strokeWidth={1.75} aria-hidden="true" />
             <span>{t.char.scan}</span>
@@ -451,25 +501,39 @@ export function SecondScreenHud() {
 
       {/* 3-Column Zero-Scroll Live Mapping Cockpit */}
       <main className="ss-cockpit">
-        {/* Col 1: Equipment Paperdoll + Floating On-Demand Item Lens */}
+        {/* Col 1: Equipment Paperdoll + Inline Update Equipment Trigger + On-Demand Item Lens */}
         <section className="ss-col ss-col-gear" aria-label={t.secondScreen.gearCol}>
           <div className="folio-subhead">
             <span className="folio-kicker">{t.secondScreen.gearCol}</span>
-            <div className="seg-pill" role="group" aria-label="Weapon Set">
+            <div className="folio-subhead-right">
               <button
                 type="button"
-                className={weaponSet === 1 ? 'is-active' : ''}
-                onClick={() => setWeaponSet(1)}
+                className={`btn-rpg btn-xs ${updateGearMode ? 'btn-gold' : ''}`}
+                onClick={() => void handleModeChange(updateGearMode ? 'evaluate' : 'equip')}
               >
-                {t.char.set1}
+                {updateGearMode ? (
+                  <Check size={11} strokeWidth={2.5} aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={11} strokeWidth={2} aria-hidden="true" />
+                )}
+                <span>{updateGearMode ? t.char.updateGearDone : t.char.updateGear}</span>
               </button>
-              <button
-                type="button"
-                className={weaponSet === 2 ? 'is-active' : ''}
-                onClick={() => setWeaponSet(2)}
-              >
-                {t.char.set2}
-              </button>
+              <div className="seg-pill" role="group" aria-label="Weapon Set">
+                <button
+                  type="button"
+                  className={weaponSet === 1 ? 'is-active' : ''}
+                  onClick={() => setWeaponSet(1)}
+                >
+                  {t.char.set1}
+                </button>
+                <button
+                  type="button"
+                  className={weaponSet === 2 ? 'is-active' : ''}
+                  onClick={() => setWeaponSet(2)}
+                >
+                  {t.char.set2}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -477,12 +541,27 @@ export function SecondScreenHud() {
             <PaperdollAltar
               lang={lang}
               items={snapshot?.equipped_items ?? {}}
+              socketedJewels={socketedJewels}
+              allocatedJewelSockets={allocatedJewelSockets}
               weaponSet={weaponSet}
               selectedSlot={inspectedSlot}
+              selectedJewelSocket={inspectedJewelSocket}
               highlightedSlot={highlightTarget.slot}
               highlightedScore={highlightTarget.score}
               compact
-              onSelectSlot={(slot) => setInspectedSlot((prev) => (prev === slot ? null : slot))}
+              updateGearMode={updateGearMode}
+              onSelectSlot={(slot) => {
+                setInspectedJewelSocket(null);
+                setInspectedSlot((prev) => (prev === slot ? null : slot));
+              }}
+              onSelectJewelSocket={(sid) => {
+                setInspectedSlot(null);
+                setInspectedJewelSocket((prev) => (prev === sid ? null : sid));
+              }}
+              onAddCharmSlot={(slot) => {
+                setPasteSlot(slot);
+                setPasteOpen(true);
+              }}
             />
 
             {inspectedSlot && (
@@ -503,32 +582,53 @@ export function SecondScreenHud() {
                 />
               </div>
             )}
+
+            {inspectedJewelSocket && (
+              <div className="ss-lens-overlay">
+                <ItemLens
+                  lang={lang}
+                  slot="Jewel"
+                  customTitle={`${lang === 'en' ? 'Jewel' : 'Joia'} · ${inspectedJewelSocket}`}
+                  item={socketedJewels[inspectedJewelSocket]}
+                  busy={busy}
+                  asPopover
+                  onClose={() => setInspectedJewelSocket(null)}
+                  onPasteIntoSlot={() => {
+                    const sid = inspectedJewelSocket;
+                    setInspectedJewelSocket(null);
+                    setPasteSlot(sid);
+                    setPasteOpen(true);
+                  }}
+                  onRemoveItem={() => void handleRemoveJewel(inspectedJewelSocket)}
+                />
+              </div>
+            )}
           </div>
         </section>
 
-        {/* Col 2: ALWAYS VISIBLE Next Passives + Equipped Gems (Zero Tab-Switching Mid-Map!) */}
+        {/* Col 2: ALWAYS VISIBLE Real-Graph Passive Options + Equipped Gems */}
         <section className="ss-col ss-col-mid" aria-label={t.secondScreen.routeGemsCol}>
           <div className="ss-mid-half">
             <div className="folio-subhead">
               <span className="folio-kicker">{t.secondScreen.nextPassives}</span>
-              <span className="folio-counter">
-                {roadmap.filter((r) => r.completed).length}/{roadmap.length}
-              </span>
+              <span className="folio-counter">{roadmap.length}</span>
             </div>
             <div className="route-list">
               {roadmap.length === 0 ? (
                 <div className="drawer-empty">{t.char.noRoute}</div>
               ) : (
-                roadmap.map((node, idx) => (
+                roadmap.slice(0, 5).map((node, idx) => (
                   <button
                     key={node.id}
                     type="button"
-                    className={`route-row is-compact ${node.completed ? 'is-done' : ''} ${node.kind === 'ascendancy' ? 'is-asc' : ''}`}
-                    onClick={() => void handleTogglePassive(node.id)}
+                    disabled={busy}
+                    className={`route-row is-compact ${node.kind === 'ascendancy' ? 'is-asc' : ''}`}
+                    onClick={() => void handleChoosePassive(node.id)}
+                    title={t.passives.chooseNext}
                   >
                     <PassiveNodeIcon
                       isAscendancy={node.kind === 'ascendancy'}
-                      completed={node.completed}
+                      completed={false}
                       index={idx + 1}
                     />
                     <div className="route-row-text">
@@ -536,7 +636,11 @@ export function SecondScreenHud() {
                         <span className="route-row-name">
                           {lang === 'pt-BR' ? node.name_pt || node.name_en : node.name_en || node.name_pt}
                         </span>
-                        {node.kind === 'ascendancy' && <span className="rpg-chip chip-gold">ASC</span>}
+                        {node.hop_cost != null && (
+                          <span className="rpg-chip chip-gold">
+                            {node.hop_cost} {t.passives.ptsAway}
+                          </span>
+                        )}
                       </div>
                       <div className="route-row-sub">{node.reason}</div>
                     </div>
@@ -578,22 +682,54 @@ export function SecondScreenHud() {
           </div>
         </section>
 
-        {/* Col 3: Live AI Drop Triage Accordion */}
+        {/* Col 3: Live Parallel AI Drop Triage + Holding (`Segurados`) */}
         <section className="ss-col ss-col-triage" aria-label={t.secondScreen.triageCol}>
           <div className="folio-subhead">
-            <span className="folio-kicker">{t.secondScreen.triageCol}</span>
-            <span className="folio-counter">{drops.length}</span>
+            <div className="seg-pill" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={triageTab === 'triage'}
+                className={triageTab === 'triage' ? 'is-active' : ''}
+                onClick={() => setTriageTab('triage')}
+              >
+                {t.char.tabTriage} ({drops.length + pendingItems.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={triageTab === 'held'}
+                className={triageTab === 'held' ? 'is-active' : ''}
+                onClick={() => setTriageTab('held')}
+              >
+                {t.char.tabHeld} ({heldDrops.length})
+              </button>
+            </div>
           </div>
 
-          <TriagePanel
-            lang={lang}
-            drops={drops}
-            evaluatingLabel={evaluatingLabel}
-            busy={busy}
-            onEquipDrop={(id) => void handleEquip(id)}
-            onDeleteDrop={(id) => void handleDismiss(id)}
-            onHighlightSlot={handleHighlightSlot}
-          />
+          {triageTab === 'triage' ? (
+            <TriagePanel
+              lang={lang}
+              drops={drops}
+              pendingItems={pendingItems}
+              evaluatingLabel={evaluatingLabel}
+              busy={busy}
+              onEquipDrop={(id) => void handleEquip(id)}
+              onHoldDrop={(id) => void handleHold(id)}
+              onDeleteDrop={(id) => void handleDismiss(id)}
+              onHighlightSlot={handleHighlightSlot}
+            />
+          ) : (
+            <TriagePanel
+              lang={lang}
+              drops={heldDrops}
+              isHeldList
+              busy={busy}
+              onEquipDrop={(id) => void handleEquipHeld(id)}
+              onDeleteDrop={(id) => void handleDeleteHeld(id)}
+              onHighlightSlot={handleHighlightSlot}
+            />
+          )}
         </section>
       </main>
 
@@ -601,7 +737,7 @@ export function SecondScreenHud() {
         open={pasteOpen}
         lang={lang}
         defaultSlot={pasteSlot}
-        captureMode={captureMode}
+        captureMode={status?.capture_mode ?? 'evaluate'}
         busy={busy}
         onClose={() => setPasteOpen(false)}
         onCapture={handleCaptureClipboard}

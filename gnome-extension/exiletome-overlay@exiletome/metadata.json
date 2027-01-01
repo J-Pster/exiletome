@@ -1,0 +1,13 @@
+{
+  "name": "ExileTome Overlay",
+  "description": "Read-only Path of Exile 2 companion HUD in Main.uiGroup (stays above Fullscreen and Borderless Fullscreen on GNOME Wayland without stealing focus).",
+  "uuid": "exiletome-overlay@exiletome",
+  "shell-version": [
+    "46",
+    "47",
+    "48",
+    "49",
+    "50",
+    "51"
+  ]
+}

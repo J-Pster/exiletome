@@ -3,10 +3,14 @@ import { Layers, Monitor, RefreshCw, X } from 'lucide-react';
 import {
   captureClipboardItem,
   checkApiHealth,
+  choosePassiveOption,
+  clearEvalCache,
   closeOverlayWindow,
   closeSecondScreenWindow,
   copyToClipboard,
+  deleteHeldDrop,
   deleteTriageDrop,
+  equipHeldDrop,
   equipTriageDrop,
   evaluateVisionImageBase64,
   exportBuildPlanner,
@@ -14,12 +18,17 @@ import {
   fetchLedger,
   fetchSnapshot,
   fetchStatus,
+  holdTriageDrop,
+  installGnomeOverlayBridge,
   launchCliLogin,
   openOverlayWindow,
   openSecondScreenWindow,
   probeApiHealth,
+  reanalyzePassives,
+  refreshSkillTreeFromGgg,
   removeCapturedGem,
   removeEquippedItem,
+  removeSocketedJewel,
   resetCharacterLedger,
   scanScreenNow,
   sendStrategistChat,
@@ -28,7 +37,6 @@ import {
   subscribeLiveEvents,
   syncClientLogNow,
   testAiConnection,
-  toggleLedgerPassive,
   updateAiConfig,
 } from './api';
 import { CharacterView } from './components/CharacterView';
@@ -110,7 +118,7 @@ export function App() {
 
   // Modals
   const [pasteOpen, setPasteOpen] = useState(false);
-  const [pasteSlot, setPasteSlot] = useState<GearSlot | undefined>(undefined);
+  const [pasteSlot, setPasteSlot] = useState<string | undefined>(undefined);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('commands');
 
@@ -468,6 +476,23 @@ export function App() {
     }
   };
 
+  const handleRemoveJewel = async (socketId: string) => {
+    setBusy(true);
+    const snSeq = snapSeqRef.current;
+    try {
+      await removeSocketedJewel(socketId);
+      const snap = await fetchSnapshot();
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
+        setSnapshot(snap);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRemoveGem = async (gemId: string) => {
     setBusy(true);
     const snSeq = snapSeqRef.current;
@@ -507,6 +532,20 @@ export function App() {
     }
   };
 
+  const handleHoldTriage = async (evalId: string) => {
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const next = await holdTriageDrop(evalId);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(next);
+      }
+      showToast(t.toast.held);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
   const handleDeleteTriage = async (evalId: string) => {
     const lSeq = ledgerSeqRef.current;
     try {
@@ -517,6 +556,113 @@ export function App() {
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleEquipHeld = async (evalId: string) => {
+    setBusy(true);
+    const snSeq = snapSeqRef.current;
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const res = await equipHeldDrop(evalId);
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
+        setSnapshot(res.snapshot);
+      }
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(res.ledger);
+      }
+      showToast(t.toast.equipped);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteHeld = async (evalId: string) => {
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const next = await deleteHeldDrop(evalId);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(next);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleChoosePassive = async (id: string) => {
+    setAiBusy(true);
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const res = await choosePassiveOption(id, true);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(res.ledger);
+      }
+      showToast(t.toast.passiveReanalyzed);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleReanalyzePassives = async () => {
+    setAiBusy(true);
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const res = await reanalyzePassives();
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(res.ledger);
+      }
+      showToast(t.toast.passiveReanalyzed);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleClearEvalCache = async () => {
+    setBusy(true);
+    try {
+      await clearEvalCache();
+      showToast(t.toast.cacheCleared);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRefreshSkillTree = async () => {
+    setBusy(true);
+    try {
+      await refreshSkillTreeFromGgg();
+      showToast(t.toast.treeRefreshed);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleInstallGnomeBridge = async () => {
+    setBusy(true);
+    try {
+      const st = await installGnomeOverlayBridge();
+      statusSeqRef.current += 1;
+      setStatus((prev) => (prev ? { ...prev, gnome_bridge: st } : prev));
+      showToast(t.toast.gnomeInstalled);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -564,19 +710,6 @@ export function App() {
       throw err;
     } finally {
       setAiBusy(false);
-    }
-  };
-
-  const handleToggleRoadmapPassive = async (id: string) => {
-    const lSeq = ledgerSeqRef.current;
-    try {
-      const next = await toggleLedgerPassive(id);
-      if (ledgerSeqRef.current === lSeq) {
-        ledgerSeqRef.current += 1;
-        setLedger(next);
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
     }
   };
 
@@ -759,7 +892,6 @@ export function App() {
             status={status}
             busy={busy}
             evaluatingLabel={evaluatingLabel}
-            onToggleCtrlC={() => void handleToggleCtrlC()}
             onChangeCaptureMode={(m) => void handleChangeCaptureMode(m)}
             onScanScreen={() => void handleScanScreen()}
             onOpenPaste={(slot) => {
@@ -767,11 +899,13 @@ export function App() {
               setPasteOpen(true);
             }}
             onRemoveItem={(slot) => void handleRemoveItem(slot)}
+            onRemoveJewel={(sid) => void handleRemoveJewel(sid)}
             onRemoveGem={(id) => void handleRemoveGem(id)}
             onEquipTriage={(id) => void handleEquipTriage(id)}
+            onHoldTriage={(id) => void handleHoldTriage(id)}
             onDeleteTriage={(id) => void handleDeleteTriage(id)}
-            onToggleRoadmapPassive={(id) => void handleToggleRoadmapPassive(id)}
-            onGoStrategist={() => setTab('strategist')}
+            onEquipHeld={(id) => void handleEquipHeld(id)}
+            onDeleteHeld={(id) => void handleDeleteHeld(id)}
           />
         )}
 
@@ -779,7 +913,6 @@ export function App() {
           <StrategistView
             lang={lang}
             snapshot={snapshot}
-            status={status}
             aiStatus={aiStatus}
             ledger={ledger}
             busy={busy}
@@ -791,10 +924,7 @@ export function App() {
             onSaveAiConfig={handleSaveAiConfig}
             onLaunchCliLogin={handleLaunchCliLogin}
             onTestAi={testAiConnection}
-            onToggleCtrlC={() => void handleToggleCtrlC()}
-            onEnsureEquipMode={() => void handleChangeCaptureMode('equip')}
             onSendChat={handleSendChat}
-            onToggleRoadmapPassive={(id) => void handleToggleRoadmapPassive(id)}
             onResetLedger={handleResetLedger}
           />
         )}
@@ -805,8 +935,14 @@ export function App() {
             snapshot={snapshot}
             ledger={ledger}
             busy={busy}
+            aiBusy={aiBusy}
             onExportBuild={() => void handleExportBuild()}
-            onToggleRoadmapPassive={(id) => void handleToggleRoadmapPassive(id)}
+            onChoosePassive={(id) => void handleChoosePassive(id)}
+            onReanalyzePassives={() => void handleReanalyzePassives()}
+            onPasteJewel={(sid) => {
+              setPasteSlot(sid);
+              setPasteOpen(true);
+            }}
             onOpenStrategist={() => setTab('strategist')}
           />
         )}
@@ -816,7 +952,7 @@ export function App() {
         open={pasteOpen}
         lang={lang}
         defaultSlot={pasteSlot}
-        captureMode={status?.capture_mode ?? 'equip'}
+        captureMode={status?.capture_mode ?? 'evaluate'}
         busy={busy}
         onClose={() => setPasteOpen(false)}
         onCapture={handleCaptureClipboard}
@@ -839,6 +975,10 @@ export function App() {
         onTestAi={testAiConnection}
         onToggleOverlay={() => void handleToggleOverlay()}
         onToggleSecondScreen={() => void handleToggleSecondScreen()}
+        onToggleCtrlC={() => void handleToggleCtrlC()}
+        onInstallGnomeBridge={() => void handleInstallGnomeBridge()}
+        onClearEvalCache={() => void handleClearEvalCache()}
+        onRefreshSkillTree={() => void handleRefreshSkillTree()}
         onExportBuild={() => void handleExportBuild()}
         onCopyJson={() => void handleCopyJson()}
       />

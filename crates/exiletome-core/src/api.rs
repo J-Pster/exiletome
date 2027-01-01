@@ -1,27 +1,35 @@
 use crate::ai::{
     launch_cli_login, load_ai_config, run_ai_evaluate_drop, run_ai_vision_scan,
-    run_strategist_chat, save_ai_config_atomic, test_ai_connection, AiConfig, AiConfigUpdate,
-    AiProviderKind,
+    run_passive_options_reanalysis, run_strategist_chat, save_ai_config_atomic, test_ai_connection,
+    AiConfig, AiConfigUpdate, AiProviderKind,
 };
 use crate::build_planner::{
     build_file_from_snapshot, export_build_planner_file, list_build_planner_files,
 };
 use crate::client_log::{apply_parsed_client_log, read_client_log_incremental, ClientLogCursor};
 use crate::clipboard::{parse_poe2_clipboard_any, ParsedClipboardEntry};
+use crate::eval_cache::{
+    compute_eval_fingerprint, find_matching_equipped_slot, load_eval_cache, save_eval_cache_atomic,
+    EvalLruCache,
+};
+use crate::gnome_bridge::{detect_gnome_bridge_status, install_gnome_overlay_bridge_extension};
 use crate::ledger::{
-    apply_ledger_patch, load_ledger_store, push_chat_turn, push_triage_drop,
-    reconcile_ledger_with_snapshot, save_ledger_store_atomic, CharacterLedger, ChatTurn,
-    EvaluatedDrop, LedgerStore,
+    apply_ledger_patch, hold_triage_drop, load_ledger_store, prune_expired_triage_items,
+    push_chat_turn, push_triage_drop, reconcile_ledger_with_snapshot, save_ledger_store_atomic,
+    CharacterLedger, ChatTurn, DropVerdict, EvaluatedDrop, LedgerDecision, LedgerStore,
+    MAX_DECISIONS,
 };
 use crate::models::{
-    CaptureMode, CapturedGem, CapturedStashItem, DataSource, DiscoveredPaths, GearSlot,
-    LiveCharacterSnapshot, OAuthConfigState, RuntimeStatus,
+    CaptureMode, CapturedGem, CapturedStashItem, DataSource, DiscoveredPaths, EquippedItem,
+    GearSlot, GnomeBridgeStatus, LiveCharacterSnapshot, OAuthConfigState, PendingTriageItem,
+    RuntimeStatus,
 };
 use crate::oauth::{
     apply_ggg_character_detail, build_pkce_authorization, exchange_authorization_code,
     fetch_poe2_character_detail, fetch_poe2_characters, ggg_registration_email_template,
     PkceAuthorization,
 };
+use crate::skilltree::{refresh_skilltree_from_ggg, SkillTreeGraph};
 use crate::store::{save_snapshot_atomic, PrivateTempImage};
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
@@ -36,13 +44,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::{broadcast, Mutex, RwLock};
+use tokio::sync::{broadcast, Mutex, RwLock, Semaphore};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 pub const DEFAULT_API_PORT: u16 = 48721;
 const MAX_API_BODY_BYTES: usize = 512 * 1024;
 const MAX_VISION_BODY_BYTES: usize = 12 * 1024 * 1024; // allows up to 8 MiB base64 PNG vision uploads
 const MAX_LEDGER_CHAT_MESSAGE_BYTES: usize = 16 * 1024;
+const MAX_CONCURRENT_TRIAGE_JOBS: usize = 3;
 
 const TRUSTED_ORIGINS: &[&str] = &[
     "tauri://localhost",
@@ -82,10 +91,46 @@ pub enum ClientLogSyncError {
     TaskJoin(String),
 }
 
+struct PendingTriageGuard {
+    pending: Arc<RwLock<Vec<PendingTriageItem>>>,
+    id: String,
+    armed: bool,
+}
+
+impl PendingTriageGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PendingTriageGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(mut guard) = self.pending.try_write() {
+            guard.retain(|p| p.id != self.id);
+            return;
+        }
+        let pending = Arc::clone(&self.pending);
+        let id = std::mem::take(&mut self.id);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let mut guard = pending.write().await;
+                guard.retain(|p| p.id != id);
+            });
+        }
+    }
+}
+
 pub struct CoreState {
     pub snapshot: RwLock<LiveCharacterSnapshot>,
     pub ledger_store: RwLock<LedgerStore>,
     pub ai_config: RwLock<AiConfig>,
+    pub skilltree: RwLock<Arc<SkillTreeGraph>>,
+    pub eval_cache: RwLock<EvalLruCache>,
+    pub pending_triage: Arc<RwLock<Vec<PendingTriageItem>>>,
+    pub gnome_bridge: RwLock<GnomeBridgeStatus>,
     pub paths: RwLock<DiscoveredPaths>,
     pub api_url: String,
     pub bind_mode: RwLock<String>,
@@ -102,9 +147,11 @@ pub struct CoreState {
     pub oauth_contact_email: RwLock<String>,
     pub oauth_access_token: RwLock<Option<String>>,
     pub pending_pkce: RwLock<Option<PkceAuthorization>>,
+    triage_semaphore: Arc<Semaphore>,
     persist_lock: Mutex<()>,
     ledger_persist_lock: Mutex<()>,
     ai_config_persist_lock: Mutex<()>,
+    eval_cache_persist_lock: Mutex<()>,
     client_log_cursor: Mutex<ClientLogCursor>,
     events: broadcast::Sender<CoreEvent>,
 }
@@ -130,22 +177,43 @@ impl CoreState {
                 .to_string_lossy()
                 .to_string();
         }
+        if paths.eval_cache_path.is_empty() {
+            paths.eval_cache_path = base_dir
+                .join("eval-cache.json")
+                .to_string_lossy()
+                .to_string();
+        }
+        if paths.skilltree_cache_path.is_empty() {
+            paths.skilltree_cache_path = base_dir
+                .join("cache")
+                .join("poe2-skilltree.json")
+                .to_string_lossy()
+                .to_string();
+        }
 
         let initial_ledger = load_ledger_store(Path::new(&paths.ledger_file_path));
         let initial_ai = load_ai_config(Path::new(&paths.ai_config_path));
+        let initial_tree = SkillTreeGraph::load_with_cache(Path::new(&paths.skilltree_cache_path));
+        let initial_cache = load_eval_cache(Path::new(&paths.eval_cache_path));
+        let initial_bridge = detect_gnome_bridge_status();
         let (events, _) = broadcast::channel(128);
 
         Arc::new(Self {
             snapshot: RwLock::new(initial_snapshot),
             ledger_store: RwLock::new(initial_ledger),
             ai_config: RwLock::new(initial_ai),
+            skilltree: RwLock::new(initial_tree),
+            eval_cache: RwLock::new(initial_cache),
+            pending_triage: Arc::new(RwLock::new(Vec::new())),
+            gnome_bridge: RwLock::new(initial_bridge),
             paths: RwLock::new(paths),
             api_url,
             bind_mode: RwLock::new(bind_mode),
             api_listening: RwLock::new(false),
             api_error: RwLock::new(None),
-            clipboard_watcher_enabled: RwLock::new(false),
-            capture_mode: RwLock::new(CaptureMode::Equip),
+            // Native always-on Ctrl+C passive listening in Evaluate (Triage) mode by default!
+            clipboard_watcher_enabled: RwLock::new(true),
+            capture_mode: RwLock::new(CaptureMode::Evaluate),
             log_watcher_active: RwLock::new(false),
             overlay_open: RwLock::new(false),
             overlay_mode: RwLock::new("overlay".to_string()),
@@ -158,9 +226,11 @@ impl CoreState {
             ),
             oauth_access_token: RwLock::new(None),
             pending_pkce: RwLock::new(None),
+            triage_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_TRIAGE_JOBS)),
             persist_lock: Mutex::new(()),
             ledger_persist_lock: Mutex::new(()),
             ai_config_persist_lock: Mutex::new(()),
+            eval_cache_persist_lock: Mutex::new(()),
             client_log_cursor: Mutex::new(ClientLogCursor::default()),
             events,
         })
@@ -168,6 +238,11 @@ impl CoreState {
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<CoreEvent> {
         self.events.subscribe()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn triage_semaphore(&self) -> &Arc<Semaphore> {
+        &self.triage_semaphore
     }
 
     pub fn emit_snapshot_updated(&self, snapshot: LiveCharacterSnapshot) {
@@ -274,18 +349,161 @@ impl CoreState {
         }
     }
 
+    pub async fn persist_eval_cache(&self) {
+        let _guard = self.eval_cache_persist_lock.lock().await;
+        let cache = self.eval_cache.read().await.clone();
+        let path = PathBuf::from(self.paths.read().await.eval_cache_path.clone());
+        let path_for_log = path.clone();
+        match tokio::task::spawn_blocking(move || save_eval_cache_atomic(&path, &cache)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::error!(
+                "Failed to persist eval cache to {}: {e}",
+                path_for_log.display()
+            ),
+            Err(e) => tracing::error!(
+                "Eval cache persist task failed for {}: {e}",
+                path_for_log.display()
+            ),
+        }
+    }
+
     pub async fn active_ledger(&self) -> CharacterLedger {
         let snap = self.snapshot.read().await.clone();
+        let tree = self.skilltree.read().await.clone();
         let key = LedgerStore::active_key_for_snapshot(&snap);
-        let mut store = self.ledger_store.write().await;
-        let ledger = store.get_or_create_mut(&key);
-        let changed = reconcile_ledger_with_snapshot(ledger, &snap);
-        let result = ledger.clone();
-        drop(store);
+        let (changed, result) = {
+            let mut store = self.ledger_store.write().await;
+            let ledger = store.get_or_create_mut(&key);
+            let mut changed = reconcile_ledger_with_snapshot(ledger, &snap);
+            changed += prune_expired_triage_items(ledger, Utc::now());
+
+            // Auto-clean legacy hallucinated/already-allocated passive roadmap entries once the official GGG tree is loaded
+            if !ledger.passive_roadmap.is_empty()
+                && !snap.allocated_passives.is_empty()
+                && tree.roadmap_needs_cleanup(
+                    &ledger.passive_roadmap,
+                    &snap,
+                    &ledger.planned_passive_ids,
+                )
+            {
+                let prev = ledger.passive_roadmap.clone();
+                let cleaned =
+                    tree.validate_recommendations(prev, &snap, &ledger.planned_passive_ids, 5);
+                if cleaned != ledger.passive_roadmap {
+                    ledger.passive_roadmap = cleaned;
+                    ledger.updated_at = Utc::now();
+                    changed += 1;
+                }
+            }
+            (changed, ledger.clone())
+        };
         if changed > 0 {
             let _ = self.persist_and_emit_active_ledger().await;
         }
         result
+    }
+
+    /// Places an `EquippedItem` into the appropriate gear slot (`Ring1/Ring2`, multi-`Charm`/`Charm2`/`Charm3`,
+    /// or `socketed_jewels` for passive tree Jewel Sockets). Returns the canonical target key.
+    pub fn place_equipped_item(
+        snap: &mut LiveCharacterSnapshot,
+        mut item: EquippedItem,
+        explicit_key: Option<&str>,
+    ) -> String {
+        // Explicit jewel socket assignment (e.g. "jewel_slot2013")
+        if let Some(ek) = explicit_key {
+            let trimmed = ek.trim();
+            if trimmed.starts_with("jewel_slot") || trimmed.starts_with("Jewel:") {
+                let sock_id = trimmed
+                    .strip_prefix("Jewel:")
+                    .unwrap_or(trimmed)
+                    .to_string();
+                item.slot = GearSlot::Jewel;
+                snap.socketed_jewels.insert(sock_id.clone(), item);
+                snap.record_source(DataSource::Clipboard);
+                snap.updated_at = Utc::now();
+                return format!("Jewel:{sock_id}");
+            }
+        }
+
+        let slot_override = explicit_key
+            .map(GearSlot::from_key)
+            .filter(|s| *s != GearSlot::Unknown);
+        if let Some(ref ov) = slot_override {
+            item.slot = ov.clone();
+        }
+
+        // Socketed Jewel auto-placement into allocated passive Jewel Sockets
+        if item.slot == GearSlot::Jewel {
+            let mut allocated_sockets: Vec<String> = snap
+                .allocated_passives
+                .keys()
+                .filter(|k| k.to_lowercase().contains("jewel"))
+                .cloned()
+                .collect();
+            allocated_sockets.sort();
+
+            let target_socket = allocated_sockets
+                .iter()
+                .find(|sid| {
+                    snap.socketed_jewels
+                        .get(*sid)
+                        .is_some_and(|j| j.name.eq_ignore_ascii_case(&item.name))
+                })
+                .or_else(|| {
+                    allocated_sockets
+                        .iter()
+                        .find(|sid| !snap.socketed_jewels.contains_key(*sid))
+                })
+                .or_else(|| allocated_sockets.first())
+                .cloned()
+                .unwrap_or_else(|| "jewel_slot_1".to_string());
+
+            snap.socketed_jewels.insert(target_socket.clone(), item);
+            snap.record_source(DataSource::Clipboard);
+            snap.updated_at = Utc::now();
+            return format!("Jewel:{target_socket}");
+        }
+
+        // Multi-Ring auto-placement
+        if item.slot == GearSlot::Ring1 && slot_override.is_none() {
+            if let Some(existing) = snap.equipped_items.get("Ring1") {
+                if !existing.name.eq_ignore_ascii_case(&item.name) {
+                    item.slot = GearSlot::Ring2;
+                }
+            }
+        }
+
+        // Multi-Charm (`Patuá`) auto-placement bounded by the Belt's charm slot capacity (1..=3)
+        if item.slot.is_charm() && slot_override.is_none() {
+            let charm_slots = [GearSlot::Charm, GearSlot::Charm2, GearSlot::Charm3];
+            let allowed_slots = &charm_slots[..snap.charm_slot_capacity().clamp(1, 3)];
+            // 1. If the same charm name is already in one of the allowed slots, update that exact slot
+            let same_slot = allowed_slots.iter().find(|s| {
+                snap.equipped_items
+                    .get(s.as_key())
+                    .is_some_and(|eq| eq.name.eq_ignore_ascii_case(&item.name))
+            });
+            if let Some(matched) = same_slot {
+                item.slot = matched.clone();
+            } else {
+                // 2. Otherwise fill the first empty slot within the character's charm capacity
+                let empty_slot = allowed_slots
+                    .iter()
+                    .find(|s| !snap.equipped_items.contains_key(s.as_key()));
+                if let Some(empty) = empty_slot {
+                    item.slot = empty.clone();
+                } else {
+                    item.slot = GearSlot::Charm;
+                }
+            }
+        }
+
+        let key = item.slot.as_key().to_string();
+        snap.equipped_items.insert(key.clone(), item);
+        snap.record_source(DataSource::Clipboard);
+        snap.updated_at = Utc::now();
+        key
     }
 
     /// Upserts a captured gem into `snapshot.captured_gems` (deduplicated by name + kind).
@@ -305,8 +523,10 @@ impl CoreState {
         gem
     }
 
-    /// Evaluates a `CapturedStashItem` using the configured AI provider + Build Ledger,
-    /// stores the verdict in `ledger.triage_items`, and broadcasts `DropEvaluated` + `LedgerUpdated`.
+    /// Evaluates a `CapturedStashItem` using:
+    /// 1. Instant equipped-item check (<1ms)
+    /// 2. Persistent 500-item disk LRU cache (<5ms)
+    /// 3. Parallel worker pool (up to 3 concurrent <30s AI evaluations) with live `pending_triage` tracking.
     pub async fn evaluate_stash_item(
         &self,
         item: CapturedStashItem,
@@ -315,7 +535,121 @@ impl CoreState {
         let snap = self.snapshot.read().await.clone();
         let ledger_snapshot = self.active_ledger().await;
 
-        let (eval, patch) = run_ai_evaluate_drop(&config, &snap, &ledger_snapshot, &item).await?;
+        // 1. Instant short-circuit if the item is already equipped verbatim
+        if let Some(eq_slot) = find_matching_equipped_slot(&item, &snap) {
+            let is_pt = config.response_language == "pt-BR";
+            let eval = EvaluatedDrop {
+                id: format!("eval-{:08x}", rand::random::<u32>()),
+                item: item.clone(),
+                verdict: DropVerdict::Keep,
+                score: 100,
+                headline: if is_pt {
+                    format!("Já equipado em {eq_slot}")
+                } else {
+                    format!("Already equipped in {eq_slot}")
+                },
+                comparison: vec![if is_pt {
+                    "Idêntico ao item equipado".to_string()
+                } else {
+                    "Matches currently equipped item".to_string()
+                }],
+                reasoning: if is_pt {
+                    "Este item é idêntico ao que você já está usando — nenhuma chamada de IA foi necessária."
+                        .to_string()
+                } else {
+                    "This item matches what you already have equipped — skipped redundant AI evaluation."
+                        .to_string()
+                },
+                equipped_item_name: Some(item.name.clone()),
+                evaluated_by: "Local Match".to_string(),
+                evaluated_at: Utc::now(),
+                from_cache: true,
+            };
+            let key = LedgerStore::active_key_for_snapshot(&snap);
+            {
+                let mut store = self.ledger_store.write().await;
+                let ledger = store.get_or_create_mut(&key);
+                push_triage_drop(ledger, eval.clone());
+            }
+            let updated_ledger = self.persist_and_emit_active_ledger().await;
+            self.emit_drop_evaluated(eval.clone());
+            return Ok((eval, updated_ledger));
+        }
+
+        // 2. Persistent 500-item Disk LRU Cache lookup (<5ms!)
+        let fingerprint =
+            compute_eval_fingerprint(&item, &snap, &ledger_snapshot, &config.response_language);
+        let cache_hit = {
+            let mut cache = self.eval_cache.write().await;
+            cache.get(&fingerprint, &item)
+        };
+        if let Some(cached_eval) = cache_hit {
+            self.persist_eval_cache().await;
+            let key = LedgerStore::active_key_for_snapshot(&snap);
+            {
+                let mut store = self.ledger_store.write().await;
+                let ledger = store.get_or_create_mut(&key);
+                push_triage_drop(ledger, cached_eval.clone());
+            }
+            let updated_ledger = self.persist_and_emit_active_ledger().await;
+            self.emit_drop_evaluated(cached_eval.clone());
+            self.emit_status_updated().await;
+            return Ok((cached_eval, updated_ledger));
+        }
+
+        // 3. Enqueue into parallel Triage worker pool with live pending card
+        let pending_id = format!("pend-{:08x}", rand::random::<u32>());
+        {
+            let mut pending = self.pending_triage.write().await;
+            pending.insert(
+                0,
+                PendingTriageItem {
+                    id: pending_id.clone(),
+                    name: item.name.clone(),
+                    category: item.category.clone(),
+                    slot: item.slot.as_key().to_string(),
+                    started_at: Utc::now(),
+                },
+            );
+            if pending.len() > 24 {
+                pending.truncate(24);
+            }
+        }
+        let mut pending_guard = PendingTriageGuard {
+            pending: Arc::clone(&self.pending_triage),
+            id: pending_id.clone(),
+            armed: true,
+        };
+        self.emit_status_updated().await;
+
+        let eval_res = match self.triage_semaphore.acquire().await {
+            Ok(_permit) => run_ai_evaluate_drop(&config, &snap, &ledger_snapshot, &item).await,
+            Err(_) => Err(crate::ai::AiError::InvalidResponse(
+                "Triage worker pool closed".to_string(),
+            )),
+        };
+
+        // Always clear pending card explicitly even if AI fails, times out, or semaphore closes
+        {
+            let mut pending = self.pending_triage.write().await;
+            pending.retain(|p| p.id != pending_id);
+        }
+        pending_guard.disarm();
+
+        let (eval, patch) = match eval_res {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.emit_status_updated().await;
+                return Err(e);
+            }
+        };
+
+        // Save to 500-item Disk LRU cache
+        {
+            let mut cache = self.eval_cache.write().await;
+            cache.put(fingerprint, &eval);
+        }
+        self.persist_eval_cache().await;
 
         let latest_snap = self.snapshot.read().await.clone();
         let key = LedgerStore::active_key_for_snapshot(&latest_snap);
@@ -323,13 +657,60 @@ impl CoreState {
             let mut store = self.ledger_store.write().await;
             let ledger = store.get_or_create_mut(&key);
             if let Some(p) = patch {
-                apply_ledger_patch(ledger, p, &latest_snap);
+                apply_drop_eval_patch(ledger, p, &latest_snap);
             }
             push_triage_drop(ledger, eval.clone());
         }
         let updated_ledger = self.persist_and_emit_active_ledger().await;
         self.emit_drop_evaluated(eval.clone());
+        self.emit_status_updated().await;
         Ok((eval, updated_ledger))
+    }
+
+    /// Re-analyzes the player's next reachable passive options against the official GGG graph
+    /// (called when clicking a passive choice or allocating passives in-game).
+    pub async fn reanalyze_passive_options(
+        &self,
+        chosen_node_ids: &[String],
+        note: Option<&str>,
+    ) -> Result<CharacterLedger, crate::ai::AiError> {
+        let config = self.ai_config.read().await.clone();
+        let snap = self.snapshot.read().await.clone();
+        let tree = self.skilltree.read().await.clone();
+        let ledger_snapshot = self.active_ledger().await;
+        let effective_chosen =
+            merge_planned_passive_ids(&ledger_snapshot.planned_passive_ids, chosen_node_ids);
+
+        let (options, decision_note) = run_passive_options_reanalysis(
+            &config,
+            &snap,
+            &ledger_snapshot,
+            &tree,
+            &effective_chosen,
+            note,
+        )
+        .await?;
+
+        let latest_snap = self.snapshot.read().await.clone();
+        let key = LedgerStore::active_key_for_snapshot(&latest_snap);
+        {
+            let mut store = self.ledger_store.write().await;
+            let ledger = store.get_or_create_mut(&key);
+            ledger.passive_roadmap = options;
+            reconcile_ledger_with_snapshot(ledger, &latest_snap);
+            if let Some(dn) = decision_note.filter(|s| !s.trim().is_empty()) {
+                ledger.decisions.push(LedgerDecision {
+                    timestamp: Utc::now(),
+                    summary: dn.trim().to_string(),
+                });
+                if ledger.decisions.len() > MAX_DECISIONS {
+                    let drain = ledger.decisions.len() - MAX_DECISIONS;
+                    ledger.decisions.drain(0..drain);
+                }
+            }
+            ledger.updated_at = Utc::now();
+        }
+        Ok(self.persist_and_emit_active_ledger().await)
     }
 
     /// Evaluates a passive screenshot image via multimodal AI Vision, saves the result
@@ -384,6 +765,7 @@ impl CoreState {
         *cursor_guard = next_cursor;
 
         let is_incremental = !parsed.is_full_scan;
+        let had_passive_ops = !parsed.passive_ops.is_empty();
         let has_changes =
             parsed.matched_lines > 0 || (is_incremental && parsed.current_scene_name.is_some());
 
@@ -423,8 +805,9 @@ impl CoreState {
             self.snapshot.read().await.clone()
         };
 
-        // Reconcile AI passive roadmap against newly allocated passives
+        // Reconcile AI passive roadmap against newly allocated passives & official GGG graph
         let key = LedgerStore::active_key_for_snapshot(&result);
+        let tree = self.skilltree.read().await.clone();
         let (migrated, reconciled_count, active_ledger, next_rec) = {
             let mut store = self.ledger_store.write().await;
             let mut migrated = false;
@@ -444,7 +827,17 @@ impl CoreState {
                 }
             }
             let ledger = store.get_or_create_mut(&key);
-            let changed = reconcile_ledger_with_snapshot(ledger, &result);
+            let mut changed = reconcile_ledger_with_snapshot(ledger, &result);
+            if (had_passive_ops || changed > 0) && !ledger.passive_roadmap.is_empty() {
+                let prev = ledger.passive_roadmap.clone();
+                let validated =
+                    tree.validate_recommendations(prev, &result, &ledger.planned_passive_ids, 5);
+                if validated != ledger.passive_roadmap {
+                    ledger.passive_roadmap = validated;
+                    ledger.updated_at = Utc::now();
+                    changed += 1;
+                }
+            }
             let next = ledger
                 .passive_roadmap
                 .iter()
@@ -479,6 +872,10 @@ impl CoreState {
         let client_id = self.oauth_client_id.read().await.clone();
         let has_token = self.oauth_access_token.read().await.is_some();
         let ai_pub = self.ai_config.read().await.public_status();
+        let cache_stats = self.eval_cache.read().await.stats();
+        let tree_stats = self.skilltree.read().await.status();
+        let pending_triage = self.pending_triage.read().await.clone();
+        let gnome_bridge = self.gnome_bridge.read().await.clone();
         RuntimeStatus {
             api_url: self.api_url.clone(),
             bind_mode: self.bind_mode.read().await.clone(),
@@ -495,6 +892,11 @@ impl CoreState {
             gamepad_connected: *self.gamepad_connected.read().await,
             ai_configured: ai_pub.configured,
             ai_provider_label: Some(ai_pub.provider_label),
+            eval_cache_entries: cache_stats.entries,
+            eval_cache_hits: cache_stats.total_hits,
+            skilltree_nodes: tree_stats.total_nodes,
+            pending_triage,
+            gnome_bridge,
             oauth: OAuthConfigState {
                 client_id,
                 redirect_uri: format!("{}/api/oauth/callback", self.api_url),
@@ -709,7 +1111,23 @@ pub fn build_router(state: Arc<CoreState>) -> Router {
         .route("/api/capture/clipboard", post(capture_clipboard_handler))
         .route("/api/capture/mode", post(set_capture_mode_handler))
         .route("/api/loadout/item/{slot}", delete(delete_item_handler))
+        .route(
+            "/api/loadout/jewel/{socket_id}",
+            delete(delete_jewel_handler),
+        )
         .route("/api/loadout/gem/{id}", delete(delete_gem_handler))
+        .route("/api/passives/frontier", get(passives_frontier_handler))
+        .route(
+            "/api/passives/refresh-tree",
+            post(passives_refresh_tree_handler),
+        )
+        .route("/api/cache/stats", get(cache_stats_handler))
+        .route("/api/cache/clear", post(cache_clear_handler))
+        .route("/api/overlay/toggle", post(overlay_toggle_handler))
+        .route(
+            "/api/overlay/gnome-bridge/install",
+            post(gnome_bridge_install_handler),
+        )
         .route("/api/build-planner", get(list_build_planner_handler))
         .route(
             "/api/build-planner/export",
@@ -733,13 +1151,30 @@ pub fn build_router(state: Arc<CoreState>) -> Router {
             post(ledger_toggle_passive_handler),
         )
         .route(
+            "/api/ledger/passive/{id}/choose",
+            post(ledger_choose_passive_handler),
+        )
+        .route(
+            "/api/ledger/passives/reanalyze",
+            post(ledger_reanalyze_passives_handler),
+        )
+        .route(
             "/api/ledger/triage/{id}/equip",
             post(ledger_equip_triage_handler),
+        )
+        .route(
+            "/api/ledger/triage/{id}/hold",
+            post(ledger_hold_triage_handler),
         )
         .route(
             "/api/ledger/triage/{id}",
             delete(ledger_delete_triage_handler),
         )
+        .route(
+            "/api/ledger/held/{id}/equip",
+            post(ledger_equip_held_handler),
+        )
+        .route("/api/ledger/held/{id}", delete(ledger_delete_held_handler))
         // Retained backend OAuth endpoints (kept inactive in desktop UI until repo OAuth opens)
         .route("/api/oauth/template", get(oauth_template_handler))
         .route("/api/oauth/config", post(set_oauth_config_handler))
@@ -857,12 +1292,17 @@ async fn capture_clipboard_handler(
     State(state): State<Arc<CoreState>>,
     Json(req): Json<CaptureClipboardRequest>,
 ) -> impl IntoResponse {
-    let slot_override = match req
+    let raw_slot_override = req
         .slot_override
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+        .filter(|s| !s.is_empty());
+
+    let is_jewel_socket_override =
+        raw_slot_override.is_some_and(|s| s.starts_with("jewel_slot") || s.starts_with("Jewel:"));
+
+    let slot_override = match raw_slot_override {
+        Some(_) if is_jewel_socket_override => Some(GearSlot::Jewel),
         Some(raw_slot) => {
             let parsed_slot = GearSlot::from_key(raw_slot);
             if parsed_slot == GearSlot::Unknown {
@@ -877,8 +1317,10 @@ async fn capture_clipboard_handler(
         None => None,
     };
 
+    // Explicit slot override defaults to Equip unless Evaluate was explicitly requested
     let effective_mode = match req.mode {
         Some(m) => m,
+        None if raw_slot_override.is_some() => CaptureMode::Equip,
         None => *state.capture_mode.read().await,
     };
 
@@ -926,23 +1368,13 @@ async fn capture_clipboard_handler(
         };
     }
 
-    // Equip Mode: capture Equipment into Paperdoll, Gems into captured_gems, or evaluate Other
+    // Equip Mode: capture Equipment (incl. multi-Charm & socketed Jewels) + Gems cleanly
     match parsed {
-        ParsedClipboardEntry::Equipment(mut item) => {
-            let (key, saved_item) = {
+        ParsedClipboardEntry::Equipment(item) => {
+            let saved_item = item.clone();
+            let key = {
                 let mut snap = state.snapshot.write().await;
-                if item.slot == GearSlot::Ring1 && slot_override.is_none() {
-                    if let Some(existing) = snap.equipped_items.get("Ring1") {
-                        if existing.name != item.name {
-                            item.slot = GearSlot::Ring2;
-                        }
-                    }
-                }
-                let key = item.slot.as_key().to_string();
-                snap.equipped_items.insert(key.clone(), item.clone());
-                snap.record_source(DataSource::Clipboard);
-                snap.updated_at = Utc::now();
-                (key, item)
+                CoreState::place_equipped_item(&mut snap, item, raw_slot_override)
             };
 
             let _ = state.persist_and_emit_snapshot().await;
@@ -1170,15 +1602,22 @@ async fn ledger_chat_handler(
 
     let cfg = state.ai_config.read().await.clone();
     let snap = state.snapshot.read().await.clone();
+    let tree = state.skilltree.read().await.clone();
     let current_ledger = state.active_ledger().await;
 
-    let reply =
-        match run_strategist_chat(&cfg, &snap, &current_ledger, &trimmed, req.is_initial_setup)
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        };
+    let reply = match run_strategist_chat(
+        &cfg,
+        &snap,
+        &current_ledger,
+        &tree,
+        &trimmed,
+        req.is_initial_setup,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
 
     let latest_snap = state.snapshot.read().await.clone();
     let key = LedgerStore::active_key_for_snapshot(&latest_snap);
@@ -1260,6 +1699,11 @@ async fn ledger_toggle_passive_handler(
             .find(|r| r.id == passive_id)
         {
             rec.completed = !rec.completed;
+            if !rec.completed {
+                ledger
+                    .planned_passive_ids
+                    .retain(|pid| !pid.eq_ignore_ascii_case(&passive_id));
+            }
             ledger.updated_at = Utc::now();
         }
     }
@@ -1268,32 +1712,321 @@ async fn ledger_toggle_passive_handler(
 }
 
 #[derive(Debug, Deserialize, Default)]
+struct ChoosePassiveRequest {
+    #[serde(default = "default_true")]
+    reanalyze: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub(crate) fn apply_drop_eval_patch(
+    ledger: &mut CharacterLedger,
+    mut patch: crate::ledger::LedgerPatch,
+    snapshot: &LiveCharacterSnapshot,
+) {
+    // Drop evaluation only sees the compact rubric (no PoE 2 passive graph),
+    // so never allow it to bypass graph validation and overwrite the passive roadmap.
+    patch.passive_roadmap = None;
+    apply_ledger_patch(ledger, patch, snapshot);
+}
+
+fn merge_planned_passive_ids(persisted: &[String], extra: &[String]) -> Vec<String> {
+    let mut merged = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for id in persisted.iter().chain(extra.iter()) {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_lowercase()) {
+            merged.push(trimmed.to_string());
+        }
+    }
+    merged
+}
+
+/// Marks a recommended passive option as chosen by the player and immediately re-analyzes
+/// the next best reachable passive options on the updated GGG skill tree graph.
+async fn ledger_choose_passive_handler(
+    State(state): State<Arc<CoreState>>,
+    AxumPath(passive_id): AxumPath<String>,
+    Json(req): Json<ChoosePassiveRequest>,
+) -> impl IntoResponse {
+    let snap = state.snapshot.read().await.clone();
+    let tree = state.skilltree.read().await.clone();
+    let key = LedgerStore::active_key_for_snapshot(&snap);
+
+    let resolved_node = tree
+        .get_by_id(&passive_id)
+        .or_else(|| tree.get_by_hash(&passive_id));
+    let canonical_id = resolved_node
+        .map(|n| n.id.clone())
+        .unwrap_or_else(|| passive_id.trim().to_string());
+
+    let already_allocated = snap
+        .allocated_passives
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case(&canonical_id) || k.eq_ignore_ascii_case(&passive_id))
+        || resolved_node.is_some_and(|n| {
+            snap.oauth_passive_hashes
+                .iter()
+                .any(|h| h.to_string() == n.h)
+        });
+
+    let (chosen_label, planned_ids) = {
+        let mut store = state.ledger_store.write().await;
+        let ledger = store.get_or_create_mut(&key);
+        reconcile_ledger_with_snapshot(ledger, &snap);
+
+        let mut label = canonical_id.clone();
+        if let Some(rec) = ledger.passive_roadmap.iter_mut().find(|r| {
+            r.id.eq_ignore_ascii_case(&passive_id) || r.id.eq_ignore_ascii_case(&canonical_id)
+        }) {
+            rec.completed = true;
+            label = if !rec.name_pt.is_empty() {
+                rec.name_pt.clone()
+            } else {
+                rec.name_en.clone()
+            };
+        } else if let Some(node) = resolved_node {
+            label = node.n.clone();
+        }
+
+        if !canonical_id.is_empty()
+            && !already_allocated
+            && !ledger
+                .planned_passive_ids
+                .iter()
+                .any(|pid| pid.eq_ignore_ascii_case(&canonical_id))
+        {
+            ledger.planned_passive_ids.push(canonical_id.clone());
+        }
+
+        ledger.decisions.push(LedgerDecision {
+            timestamp: Utc::now(),
+            summary: format!("Chosen next passive target: {label} ({canonical_id})"),
+        });
+        if ledger.decisions.len() > MAX_DECISIONS {
+            let drain = ledger.decisions.len() - MAX_DECISIONS;
+            ledger.decisions.drain(0..drain);
+        }
+        ledger.updated_at = Utc::now();
+        let planned = ledger.planned_passive_ids.clone();
+        (label, planned)
+    };
+    let mut updated = state.persist_and_emit_active_ledger().await;
+
+    let mut reanalyzed = false;
+    let mut ai_note: Option<String> = None;
+    if req.reanalyze {
+        if state.ai_config.read().await.public_status().configured {
+            match state
+                .reanalyze_passive_options(
+                    &planned_ids,
+                    Some(&format!("Player chose passive: {chosen_label}")),
+                )
+                .await
+            {
+                Ok(refreshed) => {
+                    updated = refreshed;
+                    reanalyzed = true;
+                }
+                Err(e) => {
+                    ai_note = Some(e.to_string());
+                    // Even if AI times out, compute immediate deterministic graph next-options
+                    let frontier_opts =
+                        tree.validate_recommendations(Vec::new(), &snap, &planned_ids, 5);
+                    if !frontier_opts.is_empty() {
+                        let mut store = state.ledger_store.write().await;
+                        let ledger = store.get_or_create_mut(&key);
+                        ledger.passive_roadmap = frontier_opts;
+                        ledger.updated_at = Utc::now();
+                        drop(store);
+                        updated = state.persist_and_emit_active_ledger().await;
+                    }
+                }
+            }
+        } else {
+            // Offline / AI unconfigured: refresh directly from official GGG graph frontier!
+            let next_frontier = tree.compute_frontier(&snap, &planned_ids, 10, 8);
+            let candidates: Vec<_> = next_frontier
+                .reachable_ascendancy
+                .into_iter()
+                .take(2)
+                .chain(next_frontier.reachable_main.into_iter().take(6))
+                .enumerate()
+                .map(|(i, c)| crate::ledger::PassiveRecommendation {
+                    id: c.node_id,
+                    name_pt: c.name_en.clone(),
+                    name_en: c.name_en,
+                    kind: c.kind,
+                    reason: c
+                        .stats
+                        .iter()
+                        .take(2)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                    priority: (i + 1) as u32,
+                    completed: false,
+                    hop_cost: Some(c.hop_cost),
+                    path_steps: c.path_names,
+                    stats: c.stats,
+                })
+                .collect();
+            if !candidates.is_empty() {
+                let mut store = state.ledger_store.write().await;
+                let ledger = store.get_or_create_mut(&key);
+                ledger.passive_roadmap = candidates;
+                ledger.updated_at = Utc::now();
+                drop(store);
+                updated = state.persist_and_emit_active_ledger().await;
+            }
+        }
+    }
+
+    Json(serde_json::json!({
+        "chosen_id": passive_id,
+        "reanalyzed": reanalyzed,
+        "ai_note": ai_note,
+        "ledger": updated,
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ReanalyzePassivesRequest {
+    note: Option<String>,
+}
+
+async fn ledger_reanalyze_passives_handler(
+    State(state): State<Arc<CoreState>>,
+    Json(req): Json<ReanalyzePassivesRequest>,
+) -> impl IntoResponse {
+    match state
+        .reanalyze_passive_options(&[], req.note.as_deref())
+        .await
+    {
+        Ok(ledger) => {
+            Json(serde_json::json!({ "reanalyzed": true, "ledger": ledger })).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+async fn delete_jewel_handler(
+    State(state): State<Arc<CoreState>>,
+    AxumPath(socket_id): AxumPath<String>,
+) -> impl IntoResponse {
+    let removed = {
+        let mut snap = state.snapshot.write().await;
+        let removed = snap.socketed_jewels.remove(&socket_id).is_some();
+        if removed {
+            snap.updated_at = Utc::now();
+        }
+        removed
+    };
+    if removed {
+        let _ = state.persist_and_emit_snapshot().await;
+    }
+    Json(serde_json::json!({ "removed": removed, "socket_id": socket_id }))
+}
+
+async fn passives_frontier_handler(State(state): State<Arc<CoreState>>) -> impl IntoResponse {
+    let snap = state.snapshot.read().await.clone();
+    let tree = state.skilltree.read().await.clone();
+    let frontier = tree.compute_frontier(&snap, &[], 8, 8);
+    let tree_status = tree.status();
+    Json(serde_json::json!({
+        "tree": tree_status,
+        "frontier": frontier,
+    }))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct EmptyPost {}
+
+async fn passives_refresh_tree_handler(
+    State(state): State<Arc<CoreState>>,
+    _payload: Json<EmptyPost>,
+) -> impl IntoResponse {
+    let cache_path = PathBuf::from(state.paths.read().await.skilltree_cache_path.clone());
+    match refresh_skilltree_from_ggg(&cache_path).await {
+        Ok(new_tree) => {
+            let status = new_tree.status();
+            *state.skilltree.write().await = new_tree;
+            state.emit_status_updated().await;
+            Json(serde_json::json!({ "refreshed": true, "tree": status })).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e).into_response(),
+    }
+}
+
+async fn cache_stats_handler(State(state): State<Arc<CoreState>>) -> impl IntoResponse {
+    let stats = state.eval_cache.read().await.stats();
+    Json(stats)
+}
+
+async fn cache_clear_handler(
+    State(state): State<Arc<CoreState>>,
+    _payload: Json<EmptyPost>,
+) -> impl IntoResponse {
+    {
+        let mut cache = state.eval_cache.write().await;
+        cache.clear();
+    }
+    state.persist_eval_cache().await;
+    state.emit_status_updated().await;
+    Json(serde_json::json!({ "cleared": true }))
+}
+
+#[derive(Debug, Deserialize)]
+struct OverlayToggleRequest {
+    open: Option<bool>,
+}
+
+async fn overlay_toggle_handler(
+    State(state): State<Arc<CoreState>>,
+    Json(req): Json<OverlayToggleRequest>,
+) -> impl IntoResponse {
+    let next = {
+        let mut guard = state.overlay_open.write().await;
+        *guard = req.open.unwrap_or(!*guard);
+        *guard
+    };
+    state.emit_status_updated().await;
+    Json(serde_json::json!({ "overlay_open": next }))
+}
+
+async fn gnome_bridge_install_handler(
+    State(state): State<Arc<CoreState>>,
+    _payload: Json<EmptyPost>,
+) -> impl IntoResponse {
+    match tokio::task::spawn_blocking(install_gnome_overlay_bridge_extension).await {
+        Ok(Ok(status)) => {
+            *state.gnome_bridge.write().await = status.clone();
+            state.emit_status_updated().await;
+            Json(status).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
 struct EquipTriageRequest {
     slot_override: Option<String>,
 }
 
-async fn ledger_equip_triage_handler(
-    State(state): State<Arc<CoreState>>,
-    AxumPath(eval_id): AxumPath<String>,
-    Json(req): Json<EquipTriageRequest>,
-) -> impl IntoResponse {
-    let snap_read = state.snapshot.read().await.clone();
-    let key = LedgerStore::active_key_for_snapshot(&snap_read);
-
-    let found_drop = {
-        let store = state.ledger_store.read().await;
-        store
-            .characters
-            .get(&key)
-            .and_then(|l| l.triage_items.iter().find(|t| t.id == eval_id).cloned())
-    };
-    let Some(drop_entry) = found_drop else {
-        return json_err(StatusCode::NOT_FOUND, "Triage item not found.").into_response();
-    };
-
-    let slot_override = req
-        .slot_override
-        .as_deref()
+async fn equip_evaluated_drop_into_snapshot(
+    state: &Arc<CoreState>,
+    drop_entry: &EvaluatedDrop,
+    explicit_slot: Option<&str>,
+) -> Result<LiveCharacterSnapshot, String> {
+    let slot_override = explicit_slot
+        .filter(|s| !s.starts_with("jewel_slot") && !s.starts_with("Jewel:"))
         .map(GearSlot::from_key)
         .filter(|s| *s != GearSlot::Unknown);
 
@@ -1318,27 +2051,42 @@ async fn ledger_equip_triage_handler(
             let mut snap = state.snapshot.write().await;
             CoreState::upsert_captured_gem(&mut snap, gem);
         }
-    } else if let Some(mut eq) = drop_entry.item.to_equipped(slot_override.clone()) {
+    } else if let Some(eq) = drop_entry.item.to_equipped(slot_override) {
         let mut snap = state.snapshot.write().await;
-        if eq.slot == GearSlot::Ring1 && slot_override.is_none() {
-            if let Some(existing) = snap.equipped_items.get("Ring1") {
-                if existing.name != eq.name {
-                    eq.slot = GearSlot::Ring2;
-                }
-            }
-        }
-        let slot_key = eq.slot.as_key().to_string();
-        snap.equipped_items.insert(slot_key, eq);
-        snap.updated_at = Utc::now();
+        CoreState::place_equipped_item(&mut snap, eq, explicit_slot);
     } else {
-        return json_err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "This item is not equippable into a gear slot.",
-        )
-        .into_response();
+        return Err("This item is not equippable into a gear slot.".to_string());
     }
+    Ok(state.persist_and_emit_snapshot().await)
+}
 
-    let snapshot = state.persist_and_emit_snapshot().await;
+async fn ledger_equip_triage_handler(
+    State(state): State<Arc<CoreState>>,
+    AxumPath(eval_id): AxumPath<String>,
+    Json(req): Json<EquipTriageRequest>,
+) -> impl IntoResponse {
+    let snap_read = state.snapshot.read().await.clone();
+    let key = LedgerStore::active_key_for_snapshot(&snap_read);
+
+    let found_drop = {
+        let store = state.ledger_store.read().await;
+        store
+            .characters
+            .get(&key)
+            .and_then(|l| l.triage_items.iter().find(|t| t.id == eval_id).cloned())
+    };
+    let Some(drop_entry) = found_drop else {
+        return json_err(StatusCode::NOT_FOUND, "Triage item not found.").into_response();
+    };
+
+    let snapshot =
+        match equip_evaluated_drop_into_snapshot(&state, &drop_entry, req.slot_override.as_deref())
+            .await
+        {
+            Ok(s) => s,
+            Err(e) => return json_err(StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
+        };
+
     {
         let mut store = state.ledger_store.write().await;
         let ledger = store.get_or_create_mut(&key);
@@ -1347,6 +2095,78 @@ async fn ledger_equip_triage_handler(
     }
     let ledger = state.persist_and_emit_active_ledger().await;
     Json(serde_json::json!({ "snapshot": snapshot, "ledger": ledger })).into_response()
+}
+
+async fn ledger_hold_triage_handler(
+    State(state): State<Arc<CoreState>>,
+    AxumPath(eval_id): AxumPath<String>,
+    _payload: Json<EmptyPost>,
+) -> impl IntoResponse {
+    let snap = state.snapshot.read().await.clone();
+    let key = LedgerStore::active_key_for_snapshot(&snap);
+    let held = {
+        let mut store = state.ledger_store.write().await;
+        let ledger = store.get_or_create_mut(&key);
+        hold_triage_drop(ledger, &eval_id)
+    };
+    if held.is_none() {
+        return json_err(StatusCode::NOT_FOUND, "Triage item not found.").into_response();
+    }
+    let updated = state.persist_and_emit_active_ledger().await;
+    Json(updated).into_response()
+}
+
+async fn ledger_equip_held_handler(
+    State(state): State<Arc<CoreState>>,
+    AxumPath(eval_id): AxumPath<String>,
+    Json(req): Json<EquipTriageRequest>,
+) -> impl IntoResponse {
+    let snap_read = state.snapshot.read().await.clone();
+    let key = LedgerStore::active_key_for_snapshot(&snap_read);
+
+    let found_drop = {
+        let store = state.ledger_store.read().await;
+        store
+            .characters
+            .get(&key)
+            .and_then(|l| l.held_items.iter().find(|t| t.id == eval_id).cloned())
+    };
+    let Some(drop_entry) = found_drop else {
+        return json_err(StatusCode::NOT_FOUND, "Held item not found.").into_response();
+    };
+
+    let snapshot =
+        match equip_evaluated_drop_into_snapshot(&state, &drop_entry, req.slot_override.as_deref())
+            .await
+        {
+            Ok(s) => s,
+            Err(e) => return json_err(StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
+        };
+
+    {
+        let mut store = state.ledger_store.write().await;
+        let ledger = store.get_or_create_mut(&key);
+        ledger.held_items.retain(|t| t.id != eval_id);
+        ledger.updated_at = Utc::now();
+    }
+    let ledger = state.persist_and_emit_active_ledger().await;
+    Json(serde_json::json!({ "snapshot": snapshot, "ledger": ledger })).into_response()
+}
+
+async fn ledger_delete_held_handler(
+    State(state): State<Arc<CoreState>>,
+    AxumPath(eval_id): AxumPath<String>,
+) -> impl IntoResponse {
+    let snap = state.snapshot.read().await.clone();
+    let key = LedgerStore::active_key_for_snapshot(&snap);
+    {
+        let mut store = state.ledger_store.write().await;
+        let ledger = store.get_or_create_mut(&key);
+        ledger.held_items.retain(|t| t.id != eval_id);
+        ledger.updated_at = Utc::now();
+    }
+    let updated = state.persist_and_emit_active_ledger().await;
+    Json(updated)
 }
 
 async fn ledger_delete_triage_handler(

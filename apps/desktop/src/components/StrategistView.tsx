@@ -4,10 +4,8 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  ClipboardCopy,
   KeyRound,
   LogIn,
-  Radio,
   RotateCcw,
   Send,
   Terminal,
@@ -23,25 +21,21 @@ import {
   GearSlot,
   Language,
   LiveCharacterSnapshot,
-  RuntimeStatus,
 } from '../types';
 import { SetupPhase } from '../utils/stats';
 import { MarkdownBody } from './MarkdownBody';
 import {
-  GemOrb,
   GiBookAura,
   GiCompass,
   GiScrollQuill,
-  PassiveNodeIcon,
   SlotRpgIcon,
 } from './RpgIcons';
 
-type BlueprintTab = 'passives' | 'priorities' | 'gems' | 'decisions';
+type BlueprintTab = 'priorities' | 'decisions';
 
 interface StrategistViewProps {
   lang: Language;
   snapshot: LiveCharacterSnapshot;
-  status: RuntimeStatus | null;
   aiStatus: AiPublicStatus | null;
   ledger: CharacterLedger | null;
   busy: boolean;
@@ -53,10 +47,7 @@ interface StrategistViewProps {
   onSaveAiConfig: (update: AiConfigUpdate) => Promise<AiPublicStatus>;
   onLaunchCliLogin: (provider: AiProviderKind) => Promise<void>;
   onTestAi: () => Promise<AiTestResult>;
-  onToggleCtrlC: () => void;
-  onEnsureEquipMode: () => void;
   onSendChat: (message: string, isInitialSetup?: boolean) => Promise<void>;
-  onToggleRoadmapPassive: (id: string) => void;
   onResetLedger: () => Promise<void>;
 }
 
@@ -83,7 +74,6 @@ const API_PROVIDERS: Array<{ id: AiProviderKind; label: string }> = [
 export function StrategistView({
   lang,
   snapshot,
-  status,
   aiStatus,
   ledger,
   busy,
@@ -95,10 +85,7 @@ export function StrategistView({
   onSaveAiConfig,
   onLaunchCliLogin,
   onTestAi,
-  onToggleCtrlC,
-  onEnsureEquipMode,
   onSendChat,
-  onToggleRoadmapPassive,
   onResetLedger,
 }: StrategistViewProps) {
   const t = COPY[lang];
@@ -115,8 +102,8 @@ export function StrategistView({
   const [testError, setTestError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
 
-  // Active Strategist & Blueprint state
-  const [blueprintTab, setBlueprintTab] = useState<BlueprintTab>('passives');
+  // Active Strategist & Blueprint state (pure strategy — zero duplicate Passives/Gems tabs!)
+  const [blueprintTab, setBlueprintTab] = useState<BlueprintTab>('priorities');
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [chatInput, setChatInput] = useState('');
@@ -312,7 +299,6 @@ export function StrategistView({
   ];
   const gearCount = activeGearSlots.filter((s) => Boolean(snapshot.equipped_items[s])).length;
   const gemCount = (snapshot.captured_gems ?? []).length;
-  const ctrlCOn = Boolean(status?.clipboard_watcher_enabled);
 
   /* ==================== SETUP MODE (Persisted Phase: Provider | 3 Paths | Custom Chat) ==================== */
   if (showSetup) {
@@ -535,21 +521,6 @@ export function StrategistView({
               <div className="readiness-actions">
                 <button
                   type="button"
-                  className={`btn-rpg btn-sm ${ctrlCOn ? 'btn-ok' : ''}`}
-                  onClick={() => {
-                    if (!ctrlCOn) onEnsureEquipMode();
-                    onToggleCtrlC();
-                  }}
-                >
-                  {ctrlCOn ? (
-                    <Radio size={13} strokeWidth={2} aria-hidden="true" />
-                  ) : (
-                    <ClipboardCopy size={13} strokeWidth={1.75} aria-hidden="true" />
-                  )}
-                  <span>{ctrlCOn ? t.char.ctrlCOn : t.char.ctrlCOff}</span>
-                </button>
-                <button
-                  type="button"
                   className={`btn-rpg btn-sm ${latestSuggestedPaths.length === 0 ? 'btn-gold' : ''}`}
                   disabled={aiBusy}
                   onClick={() => void handleGeneratePaths()}
@@ -697,10 +668,8 @@ export function StrategistView({
     );
   }
 
-  /* ==================== ACTIVE BUILD MODE (Formatted Chat + Visual RPG Blueprint) ==================== */
-  const roadmap = ledger?.passive_roadmap ?? [];
+  /* ==================== ACTIVE BUILD MODE (Formatted Chat + Focused Strategic Priorities) ==================== */
   const priorities = ledger?.slot_priorities ?? [];
-  const gemPlan = ledger?.gem_plan ?? [];
   const decisions = ledger?.decisions ?? [];
 
   return (
@@ -862,18 +831,8 @@ export function StrategistView({
           )}
         </div>
 
-        {/* Clean 4-Tab Visual Switcher (No Vertical Pile-Up!) */}
+        {/* Focused 2-Tab Strategic Switcher (Priorities + Decisions — Zero Duplication with Passives/Gems Tabs!) */}
         <div className="drawer-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={blueprintTab === 'passives'}
-            className={`drawer-tab ${blueprintTab === 'passives' ? 'is-active' : ''}`}
-            onClick={() => setBlueprintTab('passives')}
-          >
-            <span>{t.strat.tabPassives}</span>
-            <span className="tab-badge">{roadmap.length}</span>
-          </button>
           <button
             type="button"
             role="tab"
@@ -883,16 +842,6 @@ export function StrategistView({
           >
             <span>{t.strat.tabPriorities}</span>
             <span className="tab-badge">{priorities.length}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={blueprintTab === 'gems'}
-            className={`drawer-tab ${blueprintTab === 'gems' ? 'is-active' : ''}`}
-            onClick={() => setBlueprintTab('gems')}
-          >
-            <span>{t.strat.tabGems}</span>
-            <span className="tab-badge">{gemPlan.length}</span>
           </button>
           <button
             type="button"
@@ -908,36 +857,6 @@ export function StrategistView({
 
         {/* Tab Body (Self-contained bounded viewport, crisp RPG icons) */}
         <div className="blueprint-body">
-          {blueprintTab === 'passives' && (
-            <div className="route-list">
-              {roadmap.map((node, idx) => {
-                const primary =
-                  lang === 'pt-BR' ? node.name_pt || node.name_en : node.name_en || node.name_pt;
-                return (
-                  <button
-                    key={node.id}
-                    type="button"
-                    className={`route-row ${node.completed ? 'is-done' : ''} ${node.kind === 'ascendancy' ? 'is-asc' : ''}`}
-                    onClick={() => onToggleRoadmapPassive(node.id)}
-                  >
-                    <PassiveNodeIcon
-                      isAscendancy={node.kind === 'ascendancy'}
-                      completed={node.completed}
-                      index={idx + 1}
-                    />
-                    <div className="route-row-text">
-                      <div className="route-row-head">
-                        <span className="route-row-name">{primary}</span>
-                        {node.kind === 'ascendancy' && <span className="rpg-chip chip-gold">ASC</span>}
-                      </div>
-                      <div className="route-row-sub">{node.reason}</div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
           {blueprintTab === 'priorities' && (
             <div className="priority-list">
               {priorities.length === 0 ? (
@@ -975,36 +894,10 @@ export function StrategistView({
                           </span>
                         ))}
                       </div>
+                      {sp.notes && <div className="gem-row-tags">{sp.notes}</div>}
                     </div>
                   );
                 })
-              )}
-            </div>
-          )}
-
-          {blueprintTab === 'gems' && (
-            <div className="gem-list">
-              {gemPlan.length === 0 ? (
-                <div className="drawer-empty">{t.strat.emptyGemPlan}</div>
-              ) : (
-                gemPlan.map((g, idx) => (
-                  <div key={`${g.active_gem}-${idx}`} className="gem-plan-card">
-                    <div className="gem-plan-top">
-                      <GemOrb colorClass="gem-dex" kind="active" size={24} />
-                      <span className="gem-row-name">{g.active_gem}</span>
-                    </div>
-                    {g.supports.length > 0 && (
-                      <div className="delta-pills">
-                        {g.supports.map((s, i) => (
-                          <span key={i} className="delta-pill is-support">
-                            {s}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    {g.notes && <div className="gem-row-tags">{g.notes}</div>}
-                  </div>
-                ))
               )}
             </div>
           )}
@@ -1015,7 +908,7 @@ export function StrategistView({
                 <div className="drawer-empty">{t.strat.emptyDecisions}</div>
               ) : (
                 decisions
-                  .slice(-8)
+                  .slice(-12)
                   .reverse()
                   .map((d, idx) => (
                     <div key={`${d.timestamp}-${idx}`} className="decision-item">

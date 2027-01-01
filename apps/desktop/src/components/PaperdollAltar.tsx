@@ -1,42 +1,90 @@
-import { SLOT_LABELS } from '../i18n';
+import { Plus } from 'lucide-react';
+import { COPY, SLOT_LABELS } from '../i18n';
 import { EquippedItem, GearSlot, Language } from '../types';
-import { SlotRpgIcon } from './RpgIcons';
+import { detectCharmSlotCapacity } from '../utils/stats';
+import { GiCrystalCluster, SlotRpgIcon } from './RpgIcons';
 
 interface PaperdollAltarProps {
   lang: Language;
   items: Record<string, EquippedItem>;
+  socketedJewels?: Record<string, EquippedItem>;
+  allocatedJewelSockets?: string[];
   weaponSet: 1 | 2;
   selectedSlot: GearSlot | null;
+  selectedJewelSocket?: string | null;
   highlightedSlot?: GearSlot | null;
   highlightedScore?: number | null;
   compact?: boolean;
+  updateGearMode?: boolean;
   onSelectSlot: (slot: GearSlot) => void;
+  onSelectJewelSocket?: (socketId: string) => void;
+  onAddCharmSlot?: (slot: 'Charm2' | 'Charm3') => void;
 }
 
 export function PaperdollAltar({
   lang,
   items,
+  socketedJewels = {},
+  allocatedJewelSockets = [],
   weaponSet,
   selectedSlot,
+  selectedJewelSocket = null,
   highlightedSlot,
   highlightedScore,
   compact = false,
+  updateGearMode = false,
   onSelectSlot,
+  onSelectJewelSocket,
+  onAddCharmSlot,
 }: PaperdollAltarProps) {
+  const t = COPY[lang];
   const wpnSlot: GearSlot = weaponSet === 1 ? 'Weapon1' : 'Weapon2';
   const offSlot: GearSlot = weaponSet === 1 ? 'Offhand1' : 'Offhand2';
+  const charmCapacity = detectCharmSlotCapacity(items);
+  const charmSlots: GearSlot[] =
+    charmCapacity >= 3
+      ? ['Charm', 'Charm2', 'Charm3']
+      : charmCapacity === 2
+        ? ['Charm', 'Charm2']
+        : ['Charm'];
+  const nextCharmSlot: 'Charm2' | 'Charm3' | null =
+    charmCapacity < 2 ? 'Charm2' : charmCapacity < 3 ? 'Charm3' : null;
+
+  const jewelIds = Array.from(
+    new Set([...allocatedJewelSockets, ...Object.keys(socketedJewels)]),
+  ).sort();
 
   const renderSlot = (slot: GearSlot, areaClass: string, iconSize: number) => {
     const item: EquippedItem | undefined = items[slot];
     const meta = SLOT_LABELS[slot];
     const isSelected = selectedSlot === slot;
-    const isUpgraded = highlightedSlot === slot;
+    const isUpgraded =
+      highlightedSlot === slot ||
+      (highlightedSlot === 'Charm' && (slot === 'Charm2' || slot === 'Charm3'));
     const rarityClass = item ? `rar-${item.rarity.toLowerCase()}` : 'rar-empty';
     const fullLabel = lang === 'en' ? meta.shortEn : meta.shortPt;
     const compactLabelMap: Partial<Record<GearSlot, string>> =
       lang === 'en'
-        ? { Ring1: 'Ring L', Ring2: 'Ring R', Amulet: 'Amul', Offhand1: 'Off I', Offhand2: 'Off II' }
-        : { Ring1: 'An.E', Ring2: 'An.D', Amulet: 'Amul', Offhand1: 'Foco', Offhand2: 'Foco II' };
+        ? {
+            Ring1: 'Ring L',
+            Ring2: 'Ring R',
+            Amulet: 'Amul',
+            Offhand1: 'Off I',
+            Offhand2: 'Off II',
+            Charm: 'Chm 1',
+            Charm2: 'Chm 2',
+            Charm3: 'Chm 3',
+          }
+        : {
+            Ring1: 'An.E',
+            Ring2: 'An.D',
+            Amulet: 'Amul',
+            Offhand1: 'Foco',
+            Offhand2: 'Foco II',
+            Charm: 'Pat.1',
+            Charm2: 'Pat.2',
+            Charm3: 'Pat.3',
+          };
     const label = compact ? (compactLabelMap[slot] ?? fullLabel) : fullLabel;
 
     return (
@@ -98,13 +146,51 @@ export function PaperdollAltar({
         </div>
       </div>
 
-      {/* Tight Flasks & Charm Tray */}
+      {/* Dynamic Flasks & Multi-Charm Tray (1..3+ Charms supported!) */}
       <div className="altar-flask-row">
         {renderSlot('LifeFlask', 'area-flask flask-life', smIcon)}
-        {renderSlot('Charm', 'area-flask flask-charm', smIcon)}
+        {charmSlots.map((cSlot) => renderSlot(cSlot, 'area-flask flask-charm', smIcon))}
+        {updateGearMode && nextCharmSlot && onAddCharmSlot && (
+          <button
+            type="button"
+            className="altar-add-charm"
+            onClick={() => onAddCharmSlot(nextCharmSlot)}
+            title={t.char.addCharm}
+          >
+            <Plus size={14} strokeWidth={2} aria-hidden="true" />
+            <span>{t.char.addCharm}</span>
+          </button>
+        )}
         {renderSlot('ManaFlask', 'area-flask flask-mana', smIcon)}
-        {items.Jewel && renderSlot('Jewel', 'area-flask', smIcon)}
       </div>
+
+      {/* Allocated Passive Tree Jewel Sockets strip */}
+      {jewelIds.length > 0 && onSelectJewelSocket && (
+        <div className="altar-jewels-bar" aria-label={t.char.jewelSocketsLabel}>
+          <span className="altar-jewels-kicker">
+            <GiCrystalCluster size={12} aria-hidden="true" />
+            <span>{t.char.jewelSocketsLabel}</span>
+          </span>
+          <div className="altar-jewels-chips">
+            {jewelIds.map((sid, idx) => {
+              const j = socketedJewels[sid];
+              const active = selectedJewelSocket === sid;
+              return (
+                <button
+                  key={sid}
+                  type="button"
+                  className={`jewel-chip ${j ? `rar-${j.rarity.toLowerCase()}` : 'is-empty'} ${active ? 'is-selected' : ''}`}
+                  onClick={() => onSelectJewelSocket(sid)}
+                  title={j ? `${j.name} (${sid})` : sid}
+                >
+                  <span className="jewel-chip-idx">#{idx + 1}</span>
+                  <span className="jewel-chip-name">{j ? j.name : t.char.emptySlot}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

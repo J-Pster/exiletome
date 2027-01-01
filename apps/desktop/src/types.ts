@@ -16,6 +16,8 @@ export type GearSlot =
   | 'LifeFlask'
   | 'ManaFlask'
   | 'Charm'
+  | 'Charm2'
+  | 'Charm3'
   | 'Jewel'
   | 'Unknown';
 
@@ -148,6 +150,7 @@ export interface LiveCharacterSnapshot {
   allocated_passives: Record<string, PassiveNodeEntry>;
   oauth_passive_hashes: number[];
   equipped_items: Record<string, EquippedItem>;
+  socketed_jewels?: Record<string, EquippedItem>;
   skill_groups: GemLinkGroup[];
   captured_gems: CapturedGem[];
   recent_events: RecentEvent[];
@@ -160,7 +163,84 @@ export interface DiscoveredPaths {
   snapshot_file_path: string;
   ledger_file_path: string;
   ai_config_path: string;
+  eval_cache_path?: string;
+  skilltree_cache_path?: string;
   os: string;
+}
+
+export interface PendingTriageItem {
+  id: string;
+  name: string;
+  category: string;
+  slot: string;
+  started_at: string;
+}
+
+export interface GnomeBridgeStatus {
+  is_gnome_wayland: boolean;
+  installed: boolean;
+  enabled: boolean;
+  active: boolean;
+  needs_relogin: boolean;
+  extension_dir: string | null;
+}
+
+export interface SkillTreeStatus {
+  source: string;
+  tree_version: string;
+  total_nodes: number;
+  notables_count: number;
+  keystones_count: number;
+  jewel_sockets_count: number;
+  using_disk_cache: boolean;
+}
+
+export interface AllocatedPassiveEnriched {
+  id: string;
+  hash: string | null;
+  name_client: string;
+  name_en: string;
+  kind: 'keystone' | 'notable' | 'jewel' | 'start' | 'small' | string;
+  is_ascendancy: boolean;
+  ascendancy: string | null;
+  stats: string[];
+  allocated_at: string | null;
+  socketed_jewel: EquippedItem | null;
+}
+
+export interface AllocatedJewelSocket {
+  node_id: string;
+  hash: string;
+  name: string;
+  socketed_jewel: EquippedItem | null;
+}
+
+export interface ReachablePassiveNode {
+  node_id: string;
+  hash: string;
+  name_en: string;
+  kind: 'ascendancy' | 'keystone' | 'notable' | 'jewel' | string;
+  ascendancy: string | null;
+  hop_cost: number;
+  path_ids: string[];
+  path_names: string[];
+  stats: string[];
+}
+
+export interface PassiveFrontier {
+  allocated_total: number;
+  matched_in_graph: number;
+  ascendancy_name: string | null;
+  unseen_path_unlocked: boolean;
+  allocated_enriched: AllocatedPassiveEnriched[];
+  jewel_sockets: AllocatedJewelSocket[];
+  reachable_ascendancy: ReachablePassiveNode[];
+  reachable_main: ReachablePassiveNode[];
+}
+
+export interface PassiveFrontierResponse {
+  tree: SkillTreeStatus;
+  frontier: PassiveFrontier;
 }
 
 export interface OAuthConfigState {
@@ -187,6 +267,11 @@ export interface RuntimeStatus {
   gamepad_connected: boolean;
   ai_configured: boolean;
   ai_provider_label: string | null;
+  eval_cache_entries?: number;
+  eval_cache_hits?: number;
+  skilltree_nodes?: number;
+  pending_triage?: PendingTriageItem[];
+  gnome_bridge?: GnomeBridgeStatus;
   oauth: OAuthConfigState;
 }
 
@@ -199,6 +284,7 @@ export interface AiPublicStatus {
   provider: AiProviderKind;
   provider_label: string;
   model: string;
+  triage_model?: string;
   default_model: string;
   response_language: string;
   configured: boolean;
@@ -213,6 +299,7 @@ export interface AiPublicStatus {
 export interface AiConfigUpdate {
   provider?: AiProviderKind;
   model?: string;
+  triage_model?: string;
   gemini_api_key?: string;
   anthropic_api_key?: string;
   openai_api_key?: string;
@@ -230,10 +317,13 @@ export interface PassiveRecommendation {
   id: string;
   name_pt: string;
   name_en: string;
-  kind: 'passive' | 'ascendancy' | string;
+  kind: 'passive' | 'notable' | 'keystone' | 'jewel' | 'ascendancy' | string;
   reason: string;
   priority: number;
   completed: boolean;
+  hop_cost?: number | null;
+  path_steps?: string[];
+  stats?: string[];
 }
 
 export interface SlotUpgradeTarget {
@@ -281,6 +371,7 @@ export interface EvaluatedDrop {
   equipped_item_name: string | null;
   evaluated_by: string;
   evaluated_at: string;
+  from_cache?: boolean;
 }
 
 export interface CharacterLedger {
@@ -290,10 +381,12 @@ export interface CharacterLedger {
   goal: string;
   strategy_summary: string;
   passive_roadmap: PassiveRecommendation[];
+  planned_passive_ids?: string[];
   slot_priorities: SlotUpgradeTarget[];
   gem_plan: GemPlanEntry[];
   decisions: LedgerDecision[];
   triage_items: EvaluatedDrop[];
+  held_items?: EvaluatedDrop[];
   chat_history: ChatTurn[];
   updated_at: string;
 }

@@ -125,7 +125,10 @@ function isExcludedResistanceMod(lower: string): boolean {
  * Extracts real elemental resistances and flat life/ES totals from equipped items
  * across both EN and PT-BR PoE 2 tooltip strings.
  */
-export function computeGearVitals(items: Record<string, EquippedItem>): GearVitals {
+export function computeGearVitals(
+  items: Record<string, EquippedItem>,
+  socketedJewels?: Record<string, EquippedItem>,
+): GearVitals {
   const totals: GearVitals = {
     fireRes: 0,
     coldRes: 0,
@@ -135,6 +138,7 @@ export function computeGearVitals(items: Record<string, EquippedItem>): GearVita
     flatEs: 0,
   };
 
+  const permanentItems: EquippedItem[] = [];
   for (const [slot, item] of Object.entries(items)) {
     // Skip inactive Weapon2/Offhand2 and conditional Flasks/Charms when summing permanent gear stats
     if (
@@ -142,10 +146,21 @@ export function computeGearVitals(items: Record<string, EquippedItem>): GearVita
       slot === 'Offhand2' ||
       slot === 'LifeFlask' ||
       slot === 'ManaFlask' ||
-      slot === 'Charm'
+      slot === 'Charm' ||
+      slot === 'Charm2' ||
+      slot === 'Charm3'
     ) {
       continue;
     }
+    permanentItems.push(item);
+  }
+  if (socketedJewels) {
+    for (const j of Object.values(socketedJewels)) {
+      permanentItems.push(j);
+    }
+  }
+
+  for (const item of permanentItems) {
     const lines = [...item.implicits, ...item.explicits, ...item.runes_and_enchants];
     for (const rawLine of lines) {
       const l = rawLine.toLowerCase();
@@ -213,4 +228,35 @@ export function computeGearVitals(items: Record<string, EquippedItem>): GearVita
   }
 
   return totals;
+}
+
+/** Detects charm slot capacity (1..3) from equipped Belt mods & currently equipped charms. */
+export function detectCharmSlotCapacity(items: Record<string, EquippedItem>): number {
+  let base = 1;
+  let bonus = 0;
+  const belt = items.Belt;
+  if (belt) {
+    const lines = [...belt.implicits, ...belt.explicits, ...belt.runes_and_enchants];
+    const baseRe =
+      /(?:has|tem)\s+(\d+)(?:\([^)]*\))?\s+(?:charm\s+slots?|espa[cç]os?\s+de\s+patu[aá])/i;
+    const bonusRe =
+      /\+(\d+)(?:\([^)]*\))?\s+(?:to\s+)?(?:charm\s+slots?|espa[cç]os?\s+de\s+patu[aá])/i;
+    for (const line of lines) {
+      const bm = line.match(baseRe);
+      if (bm) {
+        const n = parseInt(bm[1], 10);
+        if (Number.isFinite(n)) base = Math.max(base, n);
+        continue;
+      }
+      const am = line.match(bonusRe);
+      if (am) {
+        const n = parseInt(am[1], 10);
+        if (Number.isFinite(n)) bonus += n;
+      }
+    }
+  }
+  let cap = Math.min(3, Math.max(1, base + bonus));
+  if (items.Charm3) cap = Math.max(cap, 3);
+  else if (items.Charm2) cap = Math.max(cap, 2);
+  return cap;
 }
