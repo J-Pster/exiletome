@@ -1076,7 +1076,7 @@ name = "exiletome-core"
 version = "0.7.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "directories",
  "rand 0.8.8",
