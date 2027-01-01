@@ -30,6 +30,44 @@ function verdictTone(verdict: DropVerdict): string {
   }
 }
 
+function verdictLabel(
+  verdict: DropVerdict,
+  isGem: boolean,
+  canEquip: boolean,
+  t: (typeof COPY)['en'],
+): string {
+  switch (verdict) {
+    case 'UPGRADE':
+      if (isGem) return t.char.verdictUse;
+      return canEquip ? t.char.verdictEquip : t.char.verdictStash;
+    case 'CRAFT':
+      return t.char.verdictCraft;
+    case 'KEEP':
+      return t.char.verdictStash;
+    case 'SELL':
+      return t.char.verdictSkip;
+  }
+}
+
+function recommendationCue(
+  verdict: DropVerdict,
+  isGem: boolean,
+  canEquip: boolean,
+  t: (typeof COPY)['en'],
+): string {
+  switch (verdict) {
+    case 'UPGRADE':
+      if (isGem) return t.char.recUse;
+      return canEquip ? t.char.recEquip : t.char.recStash;
+    case 'CRAFT':
+      return t.char.recCraft;
+    case 'KEEP':
+      return t.char.recStash;
+    case 'SELL':
+      return t.char.recSkip;
+  }
+}
+
 function remainingMinutesLabel(evaluatedAt: string): string | null {
   const ts = Date.parse(evaluatedAt);
   if (!Number.isFinite(ts)) return null;
@@ -105,7 +143,18 @@ export function TriagePanel({
   const slotKey = activeDrop?.item.slot ?? 'Unknown';
   const slotMeta = SLOT_LABELS[slotKey] ?? SLOT_LABELS.Unknown;
   const slotLabel = lang === 'en' ? slotMeta.en : slotMeta.pt;
-  const canEquip = activeDrop ? slotKey !== 'Unknown' || activeDrop.item.category === 'gem' : false;
+  const isGem = activeDrop?.item.category === 'gem';
+  const canEquip = activeDrop ? slotKey !== 'Unknown' || isGem : false;
+  const equipActionLabel = isGem ? t.char.useDrop : t.char.equipDrop;
+  const recommendedAction: 'equip' | 'stash' | 'skip' = !activeDrop
+    ? 'stash'
+    : activeDrop.verdict === 'UPGRADE'
+      ? canEquip
+        ? 'equip'
+        : 'stash'
+      : activeDrop.verdict === 'SELL'
+        ? 'skip'
+        : 'stash';
   const rawMods = activeDrop
     ? [
         ...activeDrop.item.implicits,
@@ -147,7 +196,7 @@ export function TriagePanel({
               <span className={`verdict-seal ${verdictTone(activeDrop.verdict)}`}>
                 <VerdictIcon verdict={activeDrop.verdict} size={13} />
                 <span>
-                  {activeDrop.verdict} · {activeDrop.score}
+                  {verdictLabel(activeDrop.verdict, isGem, canEquip, t)} · {activeDrop.score}
                 </span>
               </span>
               {activeDrop.from_cache && (
@@ -237,22 +286,40 @@ export function TriagePanel({
             </div>
           )}
 
+          {!isHeldList && (
+            <div className={`verdict-rec-cue ${verdictTone(activeDrop.verdict)}`}>
+              {recommendationCue(activeDrop.verdict, isGem, canEquip, t)}
+            </div>
+          )}
+
           <div className="verdict-actions">
             {canEquip && (
               <button
                 type="button"
-                className="btn-rpg btn-gold btn-sm"
+                className={`btn-rpg btn-sm ${
+                  isHeldList || recommendedAction === 'equip'
+                    ? 'btn-gold'
+                    : recommendedAction === 'skip'
+                      ? 'btn-ghost'
+                      : ''
+                }`}
                 disabled={busy}
                 onClick={() => onEquipDrop(activeDrop.id)}
               >
                 <Check size={14} strokeWidth={2.25} aria-hidden="true" />
-                <span>{t.char.equipDrop}</span>
+                <span>{equipActionLabel}</span>
               </button>
             )}
             {!isHeldList && onHoldDrop && (
               <button
                 type="button"
-                className="btn-rpg btn-sm"
+                className={`btn-rpg btn-sm ${
+                  recommendedAction === 'stash'
+                    ? 'btn-gold'
+                    : recommendedAction === 'skip'
+                      ? 'btn-ghost'
+                      : ''
+                }`}
                 disabled={busy}
                 onClick={() => onHoldDrop(activeDrop.id)}
               >
@@ -262,7 +329,9 @@ export function TriagePanel({
             )}
             <button
               type="button"
-              className="btn-rpg btn-ghost btn-sm"
+              className={`btn-rpg btn-sm ${
+                !isHeldList && recommendedAction === 'skip' ? 'btn-skip-rec' : 'btn-ghost'
+              }`}
               disabled={busy}
               onClick={() => onDeleteDrop(activeDrop.id)}
             >
@@ -276,31 +345,35 @@ export function TriagePanel({
       {/* Queued Collapsed Drops (1-line clickable pills) */}
       {otherDrops.length > 0 && (
         <div className="triage-queue">
-          {otherDrops.map((d) => (
-            <button
-              key={d.id}
-              type="button"
-              className={`triage-pill-row ${verdictTone(d.verdict)}`}
-              onClick={() => {
-                setActiveId(d.id);
-                setModsOpen(false);
-              }}
-            >
-              <span className={`verdict-seal is-mini ${verdictTone(d.verdict)}`}>
-                {d.verdict} · {d.score}
-              </span>
-              <span className={`triage-pill-name rar-${d.item.rarity.toLowerCase()}`}>
-                {d.item.name}
-              </span>
-              <span className="triage-pill-slot">
-                {d.from_cache
-                  ? t.char.cacheHit
-                  : lang === 'en'
-                    ? (SLOT_LABELS[d.item.slot] ?? SLOT_LABELS.Unknown).shortEn
-                    : (SLOT_LABELS[d.item.slot] ?? SLOT_LABELS.Unknown).shortPt}
-              </span>
-            </button>
-          ))}
+          {otherDrops.map((d) => {
+            const dGem = d.item.category === 'gem';
+            const dCanEquip = d.item.slot !== 'Unknown' || dGem;
+            return (
+              <button
+                key={d.id}
+                type="button"
+                className={`triage-pill-row ${verdictTone(d.verdict)}`}
+                onClick={() => {
+                  setActiveId(d.id);
+                  setModsOpen(false);
+                }}
+              >
+                <span className={`verdict-seal is-mini ${verdictTone(d.verdict)}`}>
+                  {verdictLabel(d.verdict, dGem, dCanEquip, t)} · {d.score}
+                </span>
+                <span className={`triage-pill-name rar-${d.item.rarity.toLowerCase()}`}>
+                  {d.item.name}
+                </span>
+                <span className="triage-pill-slot">
+                  {d.from_cache
+                    ? t.char.cacheHit
+                    : lang === 'en'
+                      ? (SLOT_LABELS[d.item.slot] ?? SLOT_LABELS.Unknown).shortEn
+                      : (SLOT_LABELS[d.item.slot] ?? SLOT_LABELS.Unknown).shortPt}
+                </span>
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

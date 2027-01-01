@@ -1994,7 +1994,12 @@ pub async fn run_ai_evaluate_drop(
 
     let system_prompt = format!(
         r#"You are ExileTome's fast strategic Path of Exile 2 item evaluator. {lang_rule}
-Compare the candidate item against the player's Build Rubric, resistance/life gaps, and currently equipped item(s) in the matching slot.
+Compare the candidate item (equipment, gem, jewel, rune, or currency) against the player's Build Rubric, resistance/life gaps, and currently equipped item(s) in the matching slot.
+Verdict meaning:
+- "UPGRADE": worth equipping or using right now on this character.
+- "KEEP": worth storing in the player's Stash (Baú) for later level, boss swap, or future build use.
+- "CRAFT": strong base worth storing in Stash to craft with owned orbs.
+- "SELL": NOT worth using or stashing for this build. Explain simply why it is not worth it; NEVER prescribe what to do with it (do not tell the player to vendor, disenchant, or salvage — let them decide).
 Flag dead mods (e.g. attack-only mods on spell builds) and note empty charm/jewel sockets.
 
 Return ONLY valid JSON:
@@ -2117,6 +2122,7 @@ pub async fn run_ai_vision_scan(
     let system_prompt = format!(
         r#"You are ExileTome's multimodal Path of Exile 2 Vision Strategist. {lang_rule}
 Look at the attached Path of Exile 2 screenshot, read the hovered item or gem tooltip accurately, and evaluate it against the player's live character & Build Ledger.
+Verdict meaning: "UPGRADE" = worth equipping/using now; "KEEP" = worth storing in Stash; "CRAFT" = good crafting base to stash; "SELL" = not worth it for this build (say why it isn't worth it without prescribing vendor/disenchant).
 
 Return ONLY a valid JSON object matching this exact schema:
 {{

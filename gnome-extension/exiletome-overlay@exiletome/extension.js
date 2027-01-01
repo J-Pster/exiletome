@@ -556,9 +556,26 @@ export default class ExileTomeOverlayExtension extends Extension {
         if (drop) {
             this._activeDropId = drop.id;
             const v = String(drop.verdict || 'KEEP').toUpperCase();
+            const isGem = drop.item?.category === 'gem';
+            const equippable = (drop.item?.slot && drop.item.slot !== 'Unknown') || isGem;
+            const sealWord =
+                v === 'UPGRADE'
+                    ? (isGem ? 'USAR' : (equippable ? 'EQUIPAR' : 'BAÚ'))
+                    : v === 'CRAFT'
+                        ? 'CRAFT · BAÚ'
+                        : v === 'KEEP'
+                            ? 'BAÚ'
+                            : 'NÃO VALE';
+            const rec =
+                v === 'UPGRADE'
+                    ? (equippable ? 'equip' : 'stash')
+                    : v === 'SELL'
+                        ? 'skip'
+                        : 'stash';
+
             this._verdictBox.style_class = `et-hud-section et-hud-verdict-${v.toLowerCase()}`;
             this._sealLbl.style_class = `et-hud-seal et-hud-seal-${v.toLowerCase()}`;
-            this._sealLbl.set_text(`${v} · ${drop.score}`);
+            this._sealLbl.set_text(`${sealWord} · ${drop.score}`);
             this._cacheLbl.set_text('CACHE');
             this._cacheLbl.visible = Boolean(drop.from_cache);
             this._itemNameLbl.set_text(drop.item?.name || 'Item');
@@ -574,8 +591,11 @@ export default class ExileTomeOverlayExtension extends Extension {
                         : 'et-hud-delta';
                 this._deltasBox.add_child(new St.Label({text: txt, style_class: cls}));
             }
-            const equippable = (drop.item?.slot && drop.item.slot !== 'Unknown') || drop.item?.category === 'gem';
             this._equipBtn.visible = Boolean(equippable);
+            this._equipBtn.set_label(isGem ? '✓ Usar' : '✓ Equipar');
+            this._equipBtn.style_class = rec === 'equip' ? 'et-hud-btn-equip' : 'et-hud-btn-dismiss';
+            this._holdBtn.style_class = rec === 'stash' ? 'et-hud-btn-hold' : 'et-hud-btn-dismiss';
+            this._dismissBtn.style_class = rec === 'skip' ? 'et-hud-btn-skip' : 'et-hud-btn-dismiss';
             this._verdictBox.visible = true;
         } else {
             this._activeDropId = null;

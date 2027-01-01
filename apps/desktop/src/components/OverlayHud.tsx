@@ -375,88 +375,116 @@ export function OverlayHud() {
           </div>
         )}
 
-        {/* Ephemeral AI Verdict Plate (Direct-to-the-Point) */}
-        {latestDrop && (
-          <div className={`ov-verdict ${verdictTone(latestDrop.verdict)}`}>
-            <div className="ov-verdict-top">
-              <span className={`verdict-seal is-mini ${verdictTone(latestDrop.verdict)}`}>
-                <VerdictIcon verdict={latestDrop.verdict} size={11} />
-                <span>
-                  {latestDrop.verdict} · {latestDrop.score}
-                  {latestDrop.from_cache ? ' · C' : ''}
-                </span>
-              </span>
-              <div className="ov-verdict-btns">
-                {(latestDrop.item.slot !== 'Unknown' || latestDrop.item.category === 'gem') && (
-                  <button
-                    type="button"
-                    className="ov-equip-btn"
-                    disabled={busy}
-                    onClick={() => void handleEquip(latestDrop.id)}
-                    title={t.char.equipDrop}
-                  >
-                    <Check size={12} strokeWidth={2.5} aria-hidden="true" />
-                    <span>{t.char.equipDrop}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="ov-icon-btn"
-                  aria-label={t.char.holdDrop}
-                  title={t.char.holdDrop}
-                  disabled={busy}
-                  onClick={() => void handleHold(latestDrop.id)}
-                >
-                  <Archive size={12} strokeWidth={2} aria-hidden="true" />
-                </button>
-                {latestDrop.item.explicits.length > 0 && (
-                  <button
-                    type="button"
-                    className="ov-icon-btn"
-                    aria-label={t.overlay.expandMods}
-                    onClick={() => setModsOpen((v) => !v)}
-                  >
-                    <Plus size={12} strokeWidth={2} aria-hidden="true" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="ov-icon-btn"
-                  aria-label={t.char.dismiss}
-                  disabled={busy}
-                  onClick={() => void handleDismiss(latestDrop.id)}
-                >
-                  <X size={12} strokeWidth={2} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-
-            <div className={`ov-item-name rar-${latestDrop.item.rarity.toLowerCase()}`}>
-              {latestDrop.item.name}
-            </div>
-
-            {latestDrop.comparison.length > 0 && (
-              <div className="delta-pills">
-                {latestDrop.comparison.slice(0, 3).map((c, i) => (
-                  <span
-                    key={i}
-                    className={`delta-pill ${c.trim().startsWith('+') ? 'is-pos' : c.trim().startsWith('-') ? 'is-neg' : ''}`}
-                  >
-                    {c}
+        {/* Ephemeral AI Verdict Plate (Direct-to-the-Point Guided Action) */}
+        {latestDrop && (() => {
+          const isGem = latestDrop.item.category === 'gem';
+          const canEquip = latestDrop.item.slot !== 'Unknown' || isGem;
+          const sealText =
+            latestDrop.verdict === 'UPGRADE'
+              ? isGem
+                ? t.char.verdictUse
+                : canEquip
+                  ? t.char.verdictEquip
+                  : t.char.verdictStash
+              : latestDrop.verdict === 'CRAFT'
+                ? t.char.verdictCraft
+                : latestDrop.verdict === 'KEEP'
+                  ? t.char.verdictStash
+                  : t.char.verdictSkip;
+          const rec: 'equip' | 'stash' | 'skip' =
+            latestDrop.verdict === 'UPGRADE'
+              ? canEquip
+                ? 'equip'
+                : 'stash'
+              : latestDrop.verdict === 'SELL'
+                ? 'skip'
+                : 'stash';
+          return (
+            <div className={`ov-verdict ${verdictTone(latestDrop.verdict)}`}>
+              <div className="ov-verdict-top">
+                <span className={`verdict-seal is-mini ${verdictTone(latestDrop.verdict)}`}>
+                  <VerdictIcon verdict={latestDrop.verdict} size={11} />
+                  <span>
+                    {sealText} · {latestDrop.score}
+                    {latestDrop.from_cache ? ' · C' : ''}
                   </span>
-                ))}
+                </span>
+                <div className="ov-verdict-btns">
+                  {canEquip && (
+                    <button
+                      type="button"
+                      className={rec === 'equip' ? 'ov-equip-btn' : 'ov-icon-btn'}
+                      disabled={busy}
+                      onClick={() => void handleEquip(latestDrop.id)}
+                      title={isGem ? t.char.useDrop : t.char.equipDrop}
+                      aria-label={isGem ? t.char.useDrop : t.char.equipDrop}
+                    >
+                      <Check size={12} strokeWidth={2.5} aria-hidden="true" />
+                      {rec === 'equip' && <span>{isGem ? t.char.useDrop : t.char.equipDrop}</span>}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={rec === 'stash' ? 'ov-stash-btn' : 'ov-icon-btn'}
+                    aria-label={t.char.holdDrop}
+                    title={t.char.holdDrop}
+                    disabled={busy}
+                    onClick={() => void handleHold(latestDrop.id)}
+                  >
+                    <Archive size={12} strokeWidth={2} aria-hidden="true" />
+                    {rec === 'stash' && <span>{t.char.holdDrop}</span>}
+                  </button>
+                  {latestDrop.item.explicits.length > 0 && (
+                    <button
+                      type="button"
+                      className="ov-icon-btn"
+                      aria-label={t.overlay.expandMods}
+                      onClick={() => setModsOpen((v) => !v)}
+                    >
+                      <Plus size={12} strokeWidth={2} aria-hidden="true" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={rec === 'skip' ? 'ov-skip-btn' : 'ov-icon-btn'}
+                    aria-label={t.char.dismiss}
+                    title={t.char.dismiss}
+                    disabled={busy}
+                    onClick={() => void handleDismiss(latestDrop.id)}
+                  >
+                    <X size={12} strokeWidth={2} aria-hidden="true" />
+                    {rec === 'skip' && <span>{t.char.dismiss}</span>}
+                  </button>
+                </div>
               </div>
-            )}
 
-            {modsOpen && (
-              <ul className="ov-mods">
-                {latestDrop.item.explicits.slice(0, 5).map((m, i) => (
-                  <li key={i}>{m}</li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
+              <div className={`ov-item-name rar-${latestDrop.item.rarity.toLowerCase()}`}>
+                {latestDrop.item.name}
+              </div>
+
+              {latestDrop.comparison.length > 0 && (
+                <div className="delta-pills">
+                  {latestDrop.comparison.slice(0, 3).map((c, i) => (
+                    <span
+                      key={i}
+                      className={`delta-pill ${c.trim().startsWith('+') ? 'is-pos' : c.trim().startsWith('-') ? 'is-neg' : ''}`}
+                    >
+                      {c}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {modsOpen && (
+                <ul className="ov-mods">
+                  {latestDrop.item.explicits.slice(0, 5).map((m, i) => (
+                    <li key={i}>{m}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Minimal Bottom Action Micro-Strip */}
         <footer className="ov-foot">

@@ -66,8 +66,19 @@ export interface CopyBundle {
     noTriage: string;
     noHeld: string;
     equipDrop: string;
+    useDrop: string;
     holdDrop: string;
     dismiss: string;
+    verdictEquip: string;
+    verdictUse: string;
+    verdictStash: string;
+    verdictCraft: string;
+    verdictSkip: string;
+    recEquip: string;
+    recUse: string;
+    recStash: string;
+    recCraft: string;
+    recSkip: string;
     cacheHit: string;
     analyzingCount: string;
     autoHideNote: string;
@@ -338,8 +349,19 @@ export const COPY: Record<Language, CopyBundle> = {
       noTriage: 'Dê Ctrl+C em quantos drops quiser no jogo — eles entram aqui em paralelo.',
       noHeld: 'Clique em "Baú" na Triagem para colocar itens no seu Baú.',
       equipDrop: 'Equipar',
+      useDrop: 'Usar',
       holdDrop: 'Baú',
       dismiss: 'Ignorar',
+      verdictEquip: 'EQUIPAR',
+      verdictUse: 'USAR',
+      verdictStash: 'BAÚ',
+      verdictCraft: 'CRAFT · BAÚ',
+      verdictSkip: 'NÃO VALE',
+      recEquip: 'Bom para equipar agora',
+      recUse: 'Bom para usar agora',
+      recStash: 'Bom para guardar no Baú',
+      recCraft: 'Boa base — guarde no Baú para craftar',
+      recSkip: 'Não vale a pena para a build — pode ignorar',
       cacheHit: 'Cache',
       analyzingCount: 'Analisando em paralelo',
       autoHideNote: 'Some em 5m se não colocar no Baú',
@@ -608,8 +630,19 @@ export const COPY: Record<Language, CopyBundle> = {
       noTriage: 'Press Ctrl+C on drops in game — they queue and evaluate in parallel.',
       noHeld: 'Click "Stash" on any triage drop to store it in your Smart Stash.',
       equipDrop: 'Equip',
+      useDrop: 'Use',
       holdDrop: 'Stash',
       dismiss: 'Dismiss',
+      verdictEquip: 'EQUIP',
+      verdictUse: 'USE',
+      verdictStash: 'STASH',
+      verdictCraft: 'CRAFT · STASH',
+      verdictSkip: 'SKIP',
+      recEquip: 'Worth equipping now',
+      recUse: 'Worth using now',
+      recStash: 'Worth keeping in Stash',
+      recCraft: 'Good base — store in Stash to craft',
+      recSkip: 'Not worth it for your build — safe to ignore',
       cacheHit: 'Cached',
       analyzingCount: 'Evaluating in parallel',
       autoHideNote: 'Auto-hides after 5m unless stashed',

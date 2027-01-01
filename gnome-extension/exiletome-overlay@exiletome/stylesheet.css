@@ -195,6 +195,20 @@
     color: #fca5a5;
 }
 
+.et-hud-btn-skip {
+    padding: 3px 9px;
+    border-radius: 4px;
+    background-color: rgba(248, 113, 113, 0.22);
+    border: 1px solid rgba(248, 113, 113, 0.52);
+    color: #fca5a5;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.et-hud-btn-skip:hover {
+    background-color: rgba(248, 113, 113, 0.34);
+}
+
 .et-hud-foot {
     margin-top: 6px;
     padding-top: 5px;
