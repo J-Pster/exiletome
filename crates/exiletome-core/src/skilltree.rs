@@ -3,13 +3,18 @@ use crate::models::{EquippedItem, LiveCharacterSnapshot};
 use crate::store::save_json_atomic;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 const BUNDLED_SKILLTREE_JSON: &str = include_str!("../assets/poe2-skilltree-compact.json");
 const GGG_SKILLTREE_EXPORT_URL: &str =
     "https://raw.githubusercontent.com/grindinggear/poe2-skilltree-export/master/data.json";
+/// Hard proximity cap for recommended Main Tree passives (strictly connected within 1..=6 pts
+/// from the player's actual allocated nodes — never across the skill tree!).
+pub const MAX_NEXT_MAIN_HOPS: u32 = 6;
+/// Hard proximity cap for recommended Ascendancy passives (strictly connected within 1..=4 pts).
+pub const MAX_NEXT_ASC_HOPS: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AscendancyMeta {
@@ -112,6 +117,12 @@ pub struct ReachablePassiveNode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PassiveFrontier {
     pub allocated_total: usize,
+    #[serde(default)]
+    pub main_allocated_count: usize,
+    #[serde(default)]
+    pub ascendancy_allocated_count: usize,
+    #[serde(default)]
+    pub estimated_unspent_points: u32,
     pub matched_in_graph: usize,
     pub ascendancy_name: Option<String>,
     pub unseen_path_unlocked: bool,
@@ -119,6 +130,9 @@ pub struct PassiveFrontier {
     pub allocated_enriched: Vec<AllocatedPassiveEnriched>,
     #[serde(default)]
     pub jewel_sockets: Vec<AllocatedJewelSocket>,
+    /// All unallocated Main Tree nodes at EXACT distance = 1 hop (immediately clickable with 1 pt!).
+    #[serde(default)]
+    pub adjacent_1_hop_main: Vec<ReachablePassiveNode>,
     #[serde(default)]
     pub reachable_ascendancy: Vec<ReachablePassiveNode>,
     #[serde(default)]
@@ -369,7 +383,7 @@ impl SkillTreeGraph {
         max_asc_hops: u32,
     ) -> PassiveFrontier {
         let ascendancy_name = self.resolve_ascendancy_for_snapshot(snapshot);
-        let mut allocated_hashes: HashSet<String> = HashSet::new();
+        let mut allocated_hashes: BTreeSet<String> = BTreeSet::new();
         let mut allocated_enriched: Vec<AllocatedPassiveEnriched> = Vec::new();
         let mut jewel_sockets: Vec<AllocatedJewelSocket> = Vec::new();
 
@@ -539,6 +553,7 @@ impl SkillTreeGraph {
             (ids, names)
         };
 
+        let mut adjacent_1_hop_main = Vec::new();
         let mut reachable_main = Vec::new();
         let mut reachable_ascendancy = Vec::new();
 
@@ -549,6 +564,22 @@ impl SkillTreeGraph {
             let Some(node) = self.get_by_hash(h) else {
                 continue;
             };
+            // Track EVERY 1-hop connected Main Tree neighbor (including small/travel nodes!)
+            // so the player & AI always see the exact nodes clickable RIGHT NOW with 1 point.
+            if *d == 1 && node.asc.is_none() && node.k != "start" {
+                let (path_ids, path_names) = reconstruct_path(h);
+                adjacent_1_hop_main.push(ReachablePassiveNode {
+                    node_id: node.id.clone(),
+                    hash: node.h.clone(),
+                    name_en: node.n.clone(),
+                    kind: node.k.clone(),
+                    ascendancy: None,
+                    hop_cost: 1,
+                    path_ids,
+                    path_names,
+                    stats: node.s.clone(),
+                });
+            }
             if !matches!(node.k.as_str(), "notable" | "keystone" | "jewel") {
                 continue;
             }
@@ -580,6 +611,17 @@ impl SkillTreeGraph {
             }
         }
 
+        let kind_rank = |k: &str| match k {
+            "keystone" => 0u8,
+            "notable" => 1,
+            "jewel" => 2,
+            _ => 3,
+        };
+        adjacent_1_hop_main.sort_by(|a, b| {
+            kind_rank(&a.kind)
+                .cmp(&kind_rank(&b.kind))
+                .then_with(|| a.name_en.cmp(&b.name_en))
+        });
         reachable_ascendancy.sort_by(|a, b| {
             a.hop_cost
                 .cmp(&b.hop_cost)
@@ -588,34 +630,64 @@ impl SkillTreeGraph {
         reachable_main.sort_by(|a, b| {
             a.hop_cost
                 .cmp(&b.hop_cost)
+                .then_with(|| kind_rank(&a.kind).cmp(&kind_rank(&b.kind)))
                 .then_with(|| a.name_en.cmp(&b.name_en))
         });
 
         jewel_sockets.sort_by(|a, b| a.node_id.cmp(&b.node_id));
 
+        let ascendancy_allocated_count = allocated_enriched
+            .iter()
+            .filter(|e| e.is_ascendancy)
+            .count();
+        let main_allocated_count = allocated_enriched
+            .len()
+            .saturating_sub(ascendancy_allocated_count);
+        let estimated_unspent_points = snapshot
+            .character
+            .level
+            .map(|lvl| {
+                let earned = lvl
+                    .saturating_sub(1)
+                    .saturating_add(snapshot.character.quest_passive_rewards);
+                earned.saturating_sub(main_allocated_count as u32)
+            })
+            .unwrap_or(0);
+
         PassiveFrontier {
             allocated_total: snapshot.allocated_passives.len(),
+            main_allocated_count,
+            ascendancy_allocated_count,
+            estimated_unspent_points,
             matched_in_graph,
             ascendancy_name,
             unseen_path_unlocked,
             allocated_enriched,
             jewel_sockets,
+            adjacent_1_hop_main,
             reachable_ascendancy,
             reachable_main,
         }
     }
 
-    /// Checks whether any active (uncompleted) roadmap entry needs graph cleanup/enrichment
-    /// (unresolvable legacy node, wrong/pre-ascendancy ascendancy node, unmet `unlockConstraint`,
-    /// already-allocated/planned duplicate, or un-canonicalized legacy metadata) without
-    /// re-triggering solely because a valid far node has `hop_cost: None`.
+    /// Checks whether any active (uncompleted) roadmap entry needs graph cleanup/enrichment:
+    /// unresolvable legacy node, wrong/pre-ascendancy ascendancy node, unmet `unlockConstraint`,
+    /// already-allocated/planned duplicate, disconnected/too-far node (`> MAX_NEXT_MAIN_HOPS`
+    /// or `hop_cost: None` when the character has allocated passives), missing `path_steps`/`path_ids`,
+    /// or un-canonicalized legacy metadata.
     pub fn roadmap_needs_cleanup(
         &self,
         roadmap: &[PassiveRecommendation],
         snapshot: &LiveCharacterSnapshot,
         extra_chosen_ids: &[String],
     ) -> bool {
-        let preferred_asc = self.resolve_ascendancy_for_snapshot(snapshot);
+        let frontier = self.compute_frontier(
+            snapshot,
+            extra_chosen_ids,
+            MAX_NEXT_MAIN_HOPS,
+            MAX_NEXT_ASC_HOPS,
+        );
+        let preferred_asc = frontier.ascendancy_name.as_deref();
         let mut allocated_ids: HashSet<String> = snapshot
             .allocated_passives
             .keys()
@@ -650,20 +722,34 @@ impl SkillTreeGraph {
             }
         }
 
-        roadmap.iter().any(|r| {
+        let has_allocated_main = allocated_hashes.iter().any(|h| {
+            self.get_by_hash(h)
+                .is_some_and(|n| n.asc.is_none() && n.k != "start")
+        });
+        let mut frontier_by_id: HashMap<String, &ReachablePassiveNode> = HashMap::new();
+        for r in frontier
+            .adjacent_1_hop_main
+            .iter()
+            .chain(frontier.reachable_ascendancy.iter())
+            .chain(frontier.reachable_main.iter())
+        {
+            frontier_by_id.entry(r.node_id.to_lowercase()).or_insert(r);
+        }
+
+        let mut prev_sort_key: Option<(u8, u32)> = None;
+        for r in roadmap {
             if r.completed {
-                return false;
+                continue;
             }
             let Some(node) = self
-                .resolve_node(&r.id, &r.name_en, preferred_asc.as_deref())
-                .or_else(|| self.resolve_node("", &r.name_pt, preferred_asc.as_deref()))
+                .resolve_node(&r.id, &r.name_en, preferred_asc)
+                .or_else(|| self.resolve_node("", &r.name_pt, preferred_asc))
             else {
                 return true;
             };
             if let Some(node_asc) = node.asc.as_deref() {
-                let matches_char_asc = preferred_asc
-                    .as_deref()
-                    .is_some_and(|char_asc| node_asc.eq_ignore_ascii_case(char_asc));
+                let matches_char_asc =
+                    preferred_asc.is_some_and(|char_asc| node_asc.eq_ignore_ascii_case(char_asc));
                 if !matches_char_asc {
                     return true;
                 }
@@ -675,22 +761,62 @@ impl SkillTreeGraph {
             if allocated_ids.contains(&id_lower) || allocated_hashes.contains(&node.h) {
                 return true;
             }
+            let expected_kind = if node.asc.is_some() {
+                "ascendancy"
+            } else {
+                node.k.as_str()
+            };
+            if r.kind != expected_kind {
+                return true;
+            }
+            let reach = frontier_by_id.get(&id_lower).copied();
+            let enforce_this = if node.asc.is_some() {
+                preferred_asc.is_some()
+            } else {
+                has_allocated_main
+            };
+            if enforce_this {
+                let Some(reach) = reach else {
+                    return true;
+                };
+                if r.hop_cost != Some(reach.hop_cost)
+                    || r.path_ids != reach.path_ids
+                    || r.path_steps != reach.path_names
+                {
+                    return true;
+                }
+            } else if let Some(reach) = reach {
+                if r.hop_cost != Some(reach.hop_cost)
+                    || r.path_ids != reach.path_ids
+                    || r.path_steps != reach.path_names
+                {
+                    return true;
+                }
+            }
             if r.id != node.id || (!node.s.is_empty() && r.stats.is_empty()) {
                 return true;
             }
-            false
-        })
+            let sort_key = (u8::from(r.kind == "ascendancy"), r.hop_cost.unwrap_or(99));
+            if let Some(prev) = prev_sort_key {
+                if sort_key < prev {
+                    return true;
+                }
+            }
+            prev_sort_key = Some(sort_key);
+        }
+        false
     }
 
     /// Validates AI-proposed passive recommendations against the REAL 4,999-node PoE 2 graph:
     /// - Drops any hallucinated node that does not exist in GGG's skill tree.
-    /// - Drops any uncompleted node ALREADY allocated by the player or in `extra_chosen_ids`
-    ///   (zero repeat recommendations!).
-    /// - Preserves already-completed roadmap entries (`rec.completed == true`).
-    /// - Enriches every valid recommendation with canonical `id` (`Client.txt` ID), real `name_en`,
-    ///   exact `hop_cost`, `path_steps`, and real `stats`.
-    /// - Deduplicates by canonical node ID and optionally falls back to closest real frontier nodes
-    ///   if the AI failed to return enough valid unallocated active nodes.
+    /// - Drops any uncompleted node ALREADY allocated by the player or in `extra_chosen_ids`.
+    /// - STRICTLY drops any uncompleted node NOT reachable within `MAX_NEXT_MAIN_HOPS` (6 pts)
+    ///   or `MAX_NEXT_ASC_HOPS` (4 pts) from the player's actual allocated nodes (no more across-the-tree
+    ///   recommendations!).
+    /// - Enriches every valid recommendation with canonical `id`, real `name_en`, exact `hop_cost`,
+    ///   `path_steps` (index 0 = exact 1-hop node to click next), `path_ids`, and real `stats`.
+    /// - Sorts active options so closest connected Main Tree nodes (`1..=6` pts) come first and
+    ///   Ascendancy Trial options never crowd out normal level-up points.
     pub fn validate_recommendations(
         &self,
         raw: Vec<PassiveRecommendation>,
@@ -698,7 +824,12 @@ impl SkillTreeGraph {
         extra_chosen_ids: &[String],
         fallback_fill_to: usize,
     ) -> Vec<PassiveRecommendation> {
-        let frontier = self.compute_frontier(snapshot, extra_chosen_ids, 12, 8);
+        let frontier = self.compute_frontier(
+            snapshot,
+            extra_chosen_ids,
+            MAX_NEXT_MAIN_HOPS,
+            MAX_NEXT_ASC_HOPS,
+        );
         let preferred_asc = frontier.ascendancy_name.as_deref();
 
         // Build lookup maps for already-allocated + OAuth + simulated chosen nodes and reachable nodes
@@ -736,17 +867,23 @@ impl SkillTreeGraph {
             }
         }
 
+        let has_allocated_main = allocated_hashes.iter().any(|h| {
+            self.get_by_hash(h)
+                .is_some_and(|n| n.asc.is_none() && n.k != "start")
+        });
         let mut frontier_by_id: HashMap<String, &ReachablePassiveNode> = HashMap::new();
         for r in frontier
-            .reachable_ascendancy
+            .adjacent_1_hop_main
             .iter()
+            .chain(frontier.reachable_ascendancy.iter())
             .chain(frontier.reachable_main.iter())
         {
-            frontier_by_id.insert(r.node_id.to_lowercase(), r);
+            frontier_by_id.entry(r.node_id.to_lowercase()).or_insert(r);
         }
 
         let mut seen_ids: HashSet<String> = HashSet::new();
-        let mut validated: Vec<PassiveRecommendation> = Vec::new();
+        let mut completed_recs: Vec<PassiveRecommendation> = Vec::new();
+        let mut active_recs: Vec<PassiveRecommendation> = Vec::new();
 
         for mut rec in raw {
             let resolved = self
@@ -774,9 +911,11 @@ impl SkillTreeGraph {
                     if allocated_ids.contains(&id_lower) || allocated_hashes.contains(&node.h) {
                         rec.hop_cost = None;
                         rec.path_steps = Vec::new();
+                        rec.path_ids = Vec::new();
                     } else if let Some(r) = reach {
                         rec.hop_cost = Some(r.hop_cost);
                         rec.path_steps = r.path_names.clone();
+                        rec.path_ids = r.path_ids.clone();
                     }
                     rec.stats = node.s.clone();
                 } else {
@@ -785,8 +924,7 @@ impl SkillTreeGraph {
                         continue;
                     }
                 }
-                rec.priority = (validated.len() + 1) as u32;
-                validated.push(rec);
+                completed_recs.push(rec);
                 continue;
             }
 
@@ -814,11 +952,23 @@ impl SkillTreeGraph {
             if allocated_ids.contains(&id_lower) || allocated_hashes.contains(&node.h) {
                 continue;
             }
+
+            // HARD REACHABILITY GATE: when character passives are known, NEVER allow
+            // disconnected or across-the-tree nodes (> MAX_NEXT_MAIN_HOPS / MAX_NEXT_ASC_HOPS)!
+            let reach = frontier_by_id.get(&id_lower).copied();
+            let enforce_this = if node.asc.is_some() {
+                preferred_asc.is_some()
+            } else {
+                has_allocated_main
+            };
+            if enforce_this && reach.is_none() {
+                continue;
+            }
+
             if !seen_ids.insert(id_lower.clone()) {
                 continue;
             }
 
-            let reach = frontier_by_id.get(&id_lower).copied();
             rec.id = node.id.clone();
             rec.name_en = node.n.clone();
             if rec.name_pt.trim().is_empty() {
@@ -832,21 +982,24 @@ impl SkillTreeGraph {
             rec.completed = false;
             rec.hop_cost = reach.map(|r| r.hop_cost);
             rec.path_steps = reach.map(|r| r.path_names.clone()).unwrap_or_default();
+            rec.path_ids = reach.map(|r| r.path_ids.clone()).unwrap_or_default();
             rec.stats = node.s.clone();
-            rec.priority = (validated.len() + 1) as u32;
-            validated.push(rec);
+            active_recs.push(rec);
         }
 
-        // If AI left us with too few real active nodes, supplement with closest real frontier options
-        let mut active_count = validated.iter().filter(|r| !r.completed).count();
-        if active_count < fallback_fill_to {
-            let candidates = frontier
-                .reachable_ascendancy
-                .iter()
-                .take(2)
-                .chain(frontier.reachable_main.iter().take(8));
-            for c in candidates {
-                if active_count >= fallback_fill_to {
+        // Supplement with closest real Main Tree connected nodes FIRST (so level-up points always
+        // have immediate 1..6 pt connected targets), then at most 1 nearby Ascendancy Trial option.
+        let mut active_main_count = active_recs
+            .iter()
+            .filter(|r| r.kind != "ascendancy")
+            .count();
+        let target_main_min = fallback_fill_to
+            .saturating_sub(1)
+            .max(1)
+            .min(fallback_fill_to);
+        if active_main_count < target_main_min {
+            for c in frontier.reachable_main.iter().take(12) {
+                if active_main_count >= target_main_min {
                     break;
                 }
                 let cid_lower = c.node_id.to_lowercase();
@@ -863,7 +1016,7 @@ impl SkillTreeGraph {
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(" · ");
-                validated.push(PassiveRecommendation {
+                active_recs.push(PassiveRecommendation {
                     id: c.node_id.clone(),
                     name_pt: c.name_en.clone(),
                     name_en: c.name_en.clone(),
@@ -873,16 +1026,79 @@ impl SkillTreeGraph {
                     } else {
                         stat_summary
                     },
-                    priority: (validated.len() + 1) as u32,
+                    priority: 0,
                     completed: false,
                     hop_cost: Some(c.hop_cost),
                     path_steps: c.path_names.clone(),
+                    path_ids: c.path_ids.clone(),
                     stats: c.stats.clone(),
                 });
-                active_count += 1;
+                active_main_count += 1;
             }
         }
 
+        if active_recs.len() < fallback_fill_to {
+            for c in frontier
+                .reachable_ascendancy
+                .iter()
+                .take(1)
+                .chain(frontier.reachable_main.iter().take(12))
+            {
+                if active_recs.len() >= fallback_fill_to {
+                    break;
+                }
+                let cid_lower = c.node_id.to_lowercase();
+                if allocated_ids.contains(&cid_lower)
+                    || allocated_hashes.contains(&c.hash)
+                    || !seen_ids.insert(cid_lower)
+                {
+                    continue;
+                }
+                let stat_summary = c
+                    .stats
+                    .iter()
+                    .take(2)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                active_recs.push(PassiveRecommendation {
+                    id: c.node_id.clone(),
+                    name_pt: c.name_en.clone(),
+                    name_en: c.name_en.clone(),
+                    kind: c.kind.clone(),
+                    reason: if stat_summary.is_empty() {
+                        format!("{} pts from your current tree", c.hop_cost)
+                    } else {
+                        stat_summary
+                    },
+                    priority: 0,
+                    completed: false,
+                    hop_cost: Some(c.hop_cost),
+                    path_steps: c.path_names.clone(),
+                    path_ids: c.path_ids.clone(),
+                    stats: c.stats.clone(),
+                });
+            }
+        }
+
+        // Order active options: Main Tree connected nodes FIRST (sorted closest-first by hop_cost),
+        // then Ascendancy (Trial) options cleanly after them so normal level-up points always see
+        // actionable Main Tree connected steps right at #1!
+        active_recs.sort_by_key(|r| {
+            let is_asc = u8::from(r.kind == "ascendancy");
+            let hops = r.hop_cost.unwrap_or(99);
+            (is_asc, hops)
+        });
+
+        let mut validated = Vec::with_capacity(completed_recs.len() + active_recs.len());
+        for mut r in completed_recs {
+            r.priority = (validated.len() + 1) as u32;
+            validated.push(r);
+        }
+        for mut r in active_recs {
+            r.priority = (validated.len() + 1) as u32;
+            validated.push(r);
+        }
         validated
     }
 }

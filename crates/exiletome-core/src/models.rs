@@ -190,6 +190,125 @@ pub struct EquippedItem {
     pub captured_at: DateTime<Utc>,
 }
 
+impl EquippedItem {
+    /// Returns true if this equipped item is a Path of Exile 2 two-handed weapon class
+    /// (Staves, Quarterstaves, Talismans, Crossbows, Bows, Two Hand Swords/Axes/Maces).
+    pub fn is_two_handed(&self) -> bool {
+        is_two_handed_weapon(&self.item_class, &self.base_type)
+    }
+
+    /// Returns true if this two-handed weapon physically locks the offhand slot (all 2H weapons
+    /// EXCEPT Bows, which allow equipping a Quiver in PoE 2).
+    pub fn locks_offhand(&self) -> bool {
+        two_handed_locks_offhand(&self.item_class, &self.base_type)
+    }
+
+    /// Returns true if this equipped item is a Quiver (EN or PT-BR).
+    pub fn is_quiver(&self) -> bool {
+        let cls = self.item_class.trim().to_lowercase();
+        let base = self.base_type.trim().to_lowercase();
+        cls.contains("quiver")
+            || cls.contains("aljava")
+            || base.contains("quiver")
+            || base.contains("aljava")
+    }
+}
+
+/// Detects Path of Exile 2 two-handed weapon classes in both EN and PT-BR.
+pub fn is_two_handed_weapon(item_class: &str, base_type: &str) -> bool {
+    let cls = item_class.trim().to_lowercase();
+    let base = base_type.trim().to_lowercase();
+    let blob = format!("{cls} {base}");
+
+    if cls.contains("one hand")
+        || cls.contains("uma mão")
+        || cls.contains("uma mao")
+        || cls == "wands"
+        || cls == "varinhas"
+        || cls == "sceptres"
+        || cls == "cetros"
+        || cls == "spears"
+        || cls == "lanças"
+        || cls == "lancas"
+        || cls == "daggers"
+        || cls == "adagas"
+        || cls == "claws"
+        || cls == "garras"
+        || cls == "flails"
+        || cls == "manguais"
+        || cls == "foci"
+        || cls == "focos"
+        || cls == "shields"
+        || cls == "escudos"
+        || cls == "bucklers"
+        || cls == "broquéis"
+        || cls == "broqueis"
+        || cls == "quivers"
+        || cls == "aljavas"
+    {
+        return false;
+    }
+
+    if cls.contains("two hand")
+        || cls.contains("duas mãos")
+        || cls.contains("duas maos")
+        || cls == "staves"
+        || cls == "cajados"
+        || cls == "quarterstaves"
+        || cls == "bastões"
+        || cls == "bastoes"
+        || cls == "bordões"
+        || cls == "bordoes"
+        || cls == "crossbows"
+        || cls == "bestas"
+        || cls == "bows"
+        || cls == "arcos"
+        || cls == "talismans"
+        || cls == "talismãs"
+        || cls == "talismas"
+    {
+        return true;
+    }
+
+    // Fallback on base_type when item_class is absent or generic
+    blob.contains("quarterstaff")
+        || blob.contains("crossbow")
+        || blob.contains("talisman")
+        || blob.contains("talismã")
+        || blob.contains("talisma")
+        || blob.contains("greatbow")
+        || blob.contains("shortbow")
+        || blob.contains("longbow")
+        || blob.contains("composite bow")
+        || blob.contains("recurve bow")
+        || blob.contains("warden bow")
+        || blob.contains("dualstring bow")
+        || blob.contains("cultist bow")
+        || blob.contains("zealot bow")
+        || blob.contains("greatsword")
+        || blob.contains("greataxe")
+        || blob.contains("greatmaul")
+        || blob.contains("warstaff")
+        || blob.contains("cajado")
+        || blob.contains("besta")
+        || (blob.contains("staff") && !blob.contains("quarterstaff"))
+}
+
+/// Returns true when a two-handed weapon locks the offhand completely (all 2H weapons except Bows).
+pub fn two_handed_locks_offhand(item_class: &str, base_type: &str) -> bool {
+    if !is_two_handed_weapon(item_class, base_type) {
+        return false;
+    }
+    let cls = item_class.trim().to_lowercase();
+    let base = base_type.trim().to_lowercase();
+    let is_bow = cls == "bows"
+        || cls == "arcos"
+        || ((base.contains("bow") || base.contains("arco"))
+            && !base.contains("crossbow")
+            && !base.contains("besta"));
+    !is_bow
+}
+
 /// A Skill, Spirit, Support, or Uncut Gem captured via PoE 2 `Ctrl+C` or Screen Vision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapturedGem {
@@ -503,6 +622,12 @@ pub struct RuntimeStatus {
     pub clipboard_watcher_enabled: bool,
     #[serde(default)]
     pub capture_mode: CaptureMode,
+    #[serde(default = "default_weapon_set")]
+    pub active_weapon_set: u8,
+    #[serde(default)]
+    pub active_skill_group: Option<String>,
+    #[serde(default = "default_true_flag")]
+    pub english_game_names: bool,
     pub log_watcher_active: bool,
     #[serde(default)]
     pub overlay_open: bool,
@@ -527,4 +652,12 @@ pub struct RuntimeStatus {
     #[serde(default)]
     pub gnome_bridge: GnomeBridgeStatus,
     pub oauth: OAuthConfigState,
+}
+
+fn default_weapon_set() -> u8 {
+    1
+}
+
+fn default_true_flag() -> bool {
+    true
 }

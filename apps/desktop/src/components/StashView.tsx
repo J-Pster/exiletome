@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { COPY, SLOT_LABELS } from '../i18n';
+import { displayItemTitles } from '../utils/englishNames';
 import { MarkdownBody } from './MarkdownBody';
 import {
   CaptureMode,
@@ -39,6 +40,7 @@ const MAX_SCAN_IMAGE_BYTES = 8 * 1024 * 1024;
 
 interface StashViewProps {
   lang: Language;
+  englishNames?: boolean;
   snapshot: LiveCharacterSnapshot;
   ledger: CharacterLedger | null;
   status: RuntimeStatus | null;
@@ -121,6 +123,7 @@ function stackGemKindLabel(item: StashStackItem, lang: Language): string {
  */
 export function StashView({
   lang,
+  englishNames = true,
   snapshot,
   ledger,
   status,
@@ -345,6 +348,7 @@ export function StashView({
       ...drop.item.runes_and_enchants,
     ];
     const canEquip = slotKey !== 'Unknown' || drop.item.category === 'gem';
+    const gearTitles = displayItemTitles(drop.item, englishNames);
 
     return (
       <article
@@ -359,7 +363,7 @@ export function StashView({
           <div className="stash-gear-titles">
             <div className="stash-gear-name-row">
               <span className={`stash-gear-name rar-${drop.item.rarity.toLowerCase()}`}>
-                {drop.item.name}
+                {gearTitles.title}
               </span>
               {unlockedNow ? (
                 <span className="rpg-chip chip-ok">{t.stash.unlockedNow}</span>
@@ -377,7 +381,7 @@ export function StashView({
             </div>
             <div className="stash-gear-sub">
               <span>{slotLabel}</span>
-              {drop.item.base_type && <span>· {drop.item.base_type}</span>}
+              {gearTitles.base && <span>· {gearTitles.base}</span>}
               {drop.item.item_level != null && (
                 <span>
                   · {t.char.ilvl} {drop.item.item_level}
@@ -522,7 +526,9 @@ export function StashView({
 
         <div className="stash-stack-body">
           <div className="stash-stack-top">
-            <span className="stash-stack-name">{item.name}</span>
+            <span className="stash-stack-name">
+              {englishNames && item.canonical_en ? item.canonical_en : item.name}
+            </span>
             {item.level != null && isGem && (
               <span className="rpg-chip chip-ok">
                 {t.char.lvl} {item.level}

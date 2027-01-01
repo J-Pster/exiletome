@@ -1,13 +1,18 @@
 use crate::ai::{
-    launch_cli_login, load_ai_config, run_ai_evaluate_drop, run_ai_stash_audit,
-    run_ai_stash_tab_scan, run_ai_vision_scan, run_passive_options_reanalysis, run_strategist_chat,
-    save_ai_config_atomic, test_ai_connection, AiConfig, AiConfigUpdate, AiProviderKind,
+    launch_cli_login, load_ai_config, run_ai_evaluate_drop, run_ai_skills_screen_scan,
+    run_ai_stash_audit, run_ai_stash_tab_scan, run_ai_vision_scan, run_passive_options_reanalysis,
+    run_strategist_chat, save_ai_config_atomic, test_ai_connection, AiConfig, AiConfigUpdate,
+    AiProviderKind,
 };
 use crate::build_planner::{
     build_file_from_snapshot, export_build_planner_file, list_build_planner_files,
 };
 use crate::client_log::{apply_parsed_client_log, read_client_log_incremental, ClientLogCursor};
-use crate::clipboard::{parse_poe2_clipboard_any, ParsedClipboardEntry};
+use crate::clipboard::{infer_gem_kind, parse_poe2_clipboard_any, ParsedClipboardEntry};
+use crate::english_names::{
+    canonicalize_equipped_item_to_english, canonicalize_gem_to_english,
+    canonicalize_stash_item_to_english, display_name_for_english,
+};
 use crate::eval_cache::{
     compute_eval_fingerprint, find_matching_equipped_slot, load_eval_cache, save_eval_cache_atomic,
     EvalLruCache,
@@ -21,8 +26,8 @@ use crate::ledger::{
 };
 use crate::models::{
     CaptureMode, CapturedGem, CapturedStashItem, DataSource, DiscoveredPaths, EquippedItem,
-    GearSlot, GnomeBridgeStatus, LiveCharacterSnapshot, OAuthConfigState, PendingTriageItem,
-    RuntimeStatus,
+    GearSlot, GemLinkGroup, GnomeBridgeStatus, LiveCharacterSnapshot, OAuthConfigState,
+    PendingTriageItem, RuntimeStatus,
 };
 use crate::oauth::{
     apply_ggg_character_detail, build_pkce_authorization, exchange_authorization_code,
@@ -146,6 +151,8 @@ pub struct CoreState {
     pub api_error: RwLock<Option<String>>,
     pub clipboard_watcher_enabled: RwLock<bool>,
     pub capture_mode: RwLock<CaptureMode>,
+    pub active_weapon_set: RwLock<u8>,
+    pub active_skill_group: RwLock<Option<String>>,
     pub log_watcher_active: RwLock<bool>,
     pub overlay_open: RwLock<bool>,
     pub overlay_mode: RwLock<String>,
@@ -222,6 +229,8 @@ impl CoreState {
             // Native always-on Ctrl+C passive listening in Evaluate (Triage) mode by default!
             clipboard_watcher_enabled: RwLock::new(true),
             capture_mode: RwLock::new(CaptureMode::Evaluate),
+            active_weapon_set: RwLock::new(1),
+            active_skill_group: RwLock::new(None),
             log_watcher_active: RwLock::new(false),
             overlay_open: RwLock::new(false),
             overlay_mode: RwLock::new("overlay".to_string()),
@@ -378,17 +387,20 @@ impl CoreState {
     pub async fn active_ledger(&self) -> CharacterLedger {
         let snap = self.snapshot.read().await.clone();
         let tree = self.skilltree.read().await.clone();
-        let lang = self.ai_config.read().await.response_language.clone();
+        let (lang, en_names) = {
+            let cfg = self.ai_config.read().await;
+            (cfg.response_language.clone(), cfg.english_game_names)
+        };
         let key = LedgerStore::active_key_for_snapshot(&snap);
         let (changed, result) = {
             let mut store = self.ledger_store.write().await;
             let ledger = store.get_or_create_mut(&key);
-            let (mut changed, _) = reconcile_ledger_and_stash(ledger, &snap, &lang, None);
+            let (mut changed, _) = reconcile_ledger_and_stash(ledger, &snap, &lang, en_names, None);
             changed += prune_expired_triage_items(ledger, Utc::now());
 
             // Auto-clean legacy hallucinated/already-allocated passive roadmap entries once the official GGG tree is loaded
             if !ledger.passive_roadmap.is_empty()
-                && !snap.allocated_passives.is_empty()
+                && (!snap.allocated_passives.is_empty() || !snap.oauth_passive_hashes.is_empty())
                 && tree.roadmap_needs_cleanup(
                     &ledger.passive_roadmap,
                     &snap,
@@ -416,12 +428,15 @@ impl CoreState {
     /// ready upgrades, uncut gems) and persists + emits `LedgerUpdated` when alerts changed.
     pub async fn refresh_stash_alerts(&self) -> CharacterLedger {
         let snap = self.snapshot.read().await.clone();
-        let lang = self.ai_config.read().await.response_language.clone();
+        let (lang, en_names) = {
+            let cfg = self.ai_config.read().await;
+            (cfg.response_language.clone(), cfg.english_game_names)
+        };
         let key = LedgerStore::active_key_for_snapshot(&snap);
         let changed = {
             let mut store = self.ledger_store.write().await;
             let ledger = store.get_or_create_mut(&key);
-            let (c, _) = reconcile_ledger_and_stash(ledger, &snap, &lang, None);
+            let (c, _) = reconcile_ledger_and_stash(ledger, &snap, &lang, en_names, None);
             c
         };
         if changed > 0 {
@@ -440,9 +455,12 @@ impl CoreState {
         stash_tag: Option<String>,
     ) -> (String, String, CharacterLedger) {
         let snap = self.snapshot.read().await.clone();
-        let lang = self.ai_config.read().await.response_language.clone();
+        let (lang, en_names) = {
+            let cfg = self.ai_config.read().await;
+            (cfg.response_language.clone(), cfg.english_game_names)
+        };
         let key = LedgerStore::active_key_for_snapshot(&snap);
-        let outcome = classify_clipboard_entry_to_stash(parsed, stash_tag, &lang);
+        let outcome = classify_clipboard_entry_to_stash(parsed, stash_tag, &lang, en_names);
         let (kind, item_name) = {
             let mut store = self.ledger_store.write().await;
             let ledger = store.get_or_create_mut(&key);
@@ -458,7 +476,7 @@ impl CoreState {
                     ("stash_stack".to_string(), name)
                 }
             };
-            reconcile_stash_with_snapshot(ledger, &snap, &lang, None);
+            reconcile_stash_with_snapshot(ledger, &snap, &lang, en_names, None);
             ledger.updated_at = Utc::now();
             res
         };
@@ -485,7 +503,13 @@ impl CoreState {
                 scan_res.items,
                 scan_res.replace_drawer,
             );
-            reconcile_stash_with_snapshot(ledger, &snap, &config.response_language, None);
+            reconcile_stash_with_snapshot(
+                ledger,
+                &snap,
+                &config.response_language,
+                config.english_game_names,
+                None,
+            );
             ledger.updated_at = Utc::now();
             n
         };
@@ -493,13 +517,38 @@ impl CoreState {
         Ok((scan_res.detected_tab, count, scan_res.summary, updated))
     }
 
-    /// Places an `EquippedItem` into the appropriate gear slot (`Ring1/Ring2`, multi-`Charm`/`Charm2`/`Charm3`,
-    /// or `socketed_jewels` for passive tree Jewel Sockets). Returns the canonical target key.
+    /// Places an `EquippedItem` into the appropriate gear slot using Weapon Set 1 defaults.
     pub fn place_equipped_item(
+        snap: &mut LiveCharacterSnapshot,
+        item: EquippedItem,
+        explicit_key: Option<&str>,
+    ) -> String {
+        Self::place_equipped_item_with_set(snap, item, explicit_key, 1)
+    }
+
+    /// Places an `EquippedItem` into the appropriate gear slot (`Weapon1/Weapon2`,
+    /// `Offhand1/Offhand2`, LRU `Ring1/Ring2`, LRU multi-`Charm`/`Charm2`/`Charm3`,
+    /// or `socketed_jewels` for passive tree Jewel Sockets). Automatically clears stale
+    /// Offhand items when equipping a two-handed weapon that locks the offhand.
+    pub fn place_equipped_item_with_set(
         snap: &mut LiveCharacterSnapshot,
         mut item: EquippedItem,
         explicit_key: Option<&str>,
+        active_weapon_set: u8,
     ) -> String {
+        // Ensure strictly monotonic captured_at so back-to-back LRU ordering is deterministic
+        let now = Utc::now();
+        let max_ts = snap
+            .equipped_items
+            .values()
+            .chain(snap.socketed_jewels.values())
+            .map(|e| e.captured_at)
+            .max();
+        item.captured_at = match max_ts {
+            Some(prev) if prev >= now => prev + chrono::Duration::milliseconds(1),
+            _ => now,
+        };
+
         // Explicit jewel socket assignment (e.g. "jewel_slot2013")
         if let Some(ek) = explicit_key {
             let trimmed = ek.trim();
@@ -523,7 +572,7 @@ impl CoreState {
             item.slot = ov.clone();
         }
 
-        // Socketed Jewel auto-placement into allocated passive Jewel Sockets
+        // Socketed Jewel auto-placement into allocated passive Jewel Sockets (with LRU fallback)
         if item.slot == GearSlot::Jewel {
             let mut allocated_sockets: Vec<String> = snap
                 .allocated_passives
@@ -538,14 +587,21 @@ impl CoreState {
                 .find(|sid| {
                     snap.socketed_jewels
                         .get(*sid)
-                        .is_some_and(|j| j.name.eq_ignore_ascii_case(&item.name))
+                        .is_some_and(|j| same_equipped_identity(j, &item))
                 })
                 .or_else(|| {
                     allocated_sockets
                         .iter()
                         .find(|sid| !snap.socketed_jewels.contains_key(*sid))
                 })
-                .or_else(|| allocated_sockets.first())
+                .or_else(|| {
+                    allocated_sockets.iter().min_by_key(|sid| {
+                        snap.socketed_jewels
+                            .get(*sid)
+                            .map(|j| j.captured_at)
+                            .unwrap_or(item.captured_at)
+                    })
+                })
                 .cloned()
                 .unwrap_or_else(|| "jewel_slot_1".to_string());
 
@@ -555,38 +611,141 @@ impl CoreState {
             return format!("Jewel:{target_socket}");
         }
 
-        // Multi-Ring auto-placement
-        if item.slot == GearSlot::Ring1 && slot_override.is_none() {
-            if let Some(existing) = snap.equipped_items.get("Ring1") {
-                if !existing.name.eq_ignore_ascii_case(&item.name) {
-                    item.slot = GearSlot::Ring2;
+        // Weapon Set I / II routing when no explicit slot override was given
+        if slot_override.is_none() {
+            let is_talisman = is_talisman_item(&item);
+            if active_weapon_set == 2 {
+                match item.slot {
+                    GearSlot::Weapon1 | GearSlot::Weapon2 => item.slot = GearSlot::Weapon2,
+                    GearSlot::Offhand1 | GearSlot::Offhand2 => item.slot = GearSlot::Offhand2,
+                    _ => {}
+                }
+            } else if item.slot == GearSlot::Weapon2 && is_talisman {
+                let w1_has_non_talisman = snap
+                    .equipped_items
+                    .get("Weapon1")
+                    .is_some_and(|w1| !is_talisman_item(w1));
+                if !w1_has_non_talisman {
+                    item.slot = GearSlot::Weapon1;
                 }
             }
         }
 
-        // Multi-Charm (`Patuá`) auto-placement bounded by the Belt's charm slot capacity (1..=3)
-        if item.slot.is_charm() && slot_override.is_none() {
-            let charm_slots = [GearSlot::Charm, GearSlot::Charm2, GearSlot::Charm3];
-            let allowed_slots = &charm_slots[..snap.charm_slot_capacity().clamp(1, 3)];
-            // 1. If the same charm name is already in one of the allowed slots, update that exact slot
-            let same_slot = allowed_slots.iter().find(|s| {
+        // Multi-Ring LRU auto-placement (Ring1 / Ring2 never clobber the ring just copied)
+        if matches!(item.slot, GearSlot::Ring1 | GearSlot::Ring2) && slot_override.is_none() {
+            let ring_slots = [GearSlot::Ring1, GearSlot::Ring2];
+            if let Some(matched) = ring_slots.iter().find(|s| {
                 snap.equipped_items
                     .get(s.as_key())
-                    .is_some_and(|eq| eq.name.eq_ignore_ascii_case(&item.name))
-            });
-            if let Some(matched) = same_slot {
+                    .is_some_and(|eq| same_equipped_identity(eq, &item))
+            }) {
+                item.slot = matched.clone();
+            } else if let Some(empty) = ring_slots
+                .iter()
+                .find(|s| !snap.equipped_items.contains_key(s.as_key()))
+            {
+                item.slot = empty.clone();
+            } else {
+                let oldest = ring_slots
+                    .iter()
+                    .min_by_key(|s| {
+                        snap.equipped_items
+                            .get(s.as_key())
+                            .map(|e| e.captured_at)
+                            .unwrap_or(item.captured_at)
+                    })
+                    .cloned()
+                    .unwrap_or(GearSlot::Ring1);
+                item.slot = oldest;
+            }
+        }
+
+        // Multi-Charm (`Patuá`) LRU auto-placement with rapid-session expansion up to 3 slots
+        if item.slot.is_charm() && slot_override.is_none() {
+            let charm_slots = [GearSlot::Charm, GearSlot::Charm2, GearSlot::Charm3];
+            // 1. Exact same charm already equipped in any charm slot -> refresh in-place
+            if let Some(matched) = charm_slots.iter().find(|s| {
+                snap.equipped_items
+                    .get(s.as_key())
+                    .is_some_and(|eq| same_equipped_identity(eq, &item))
+            }) {
                 item.slot = matched.clone();
             } else {
-                // 2. Otherwise fill the first empty slot within the character's charm capacity
-                let empty_slot = allowed_slots
+                let base_cap = snap.charm_slot_capacity().clamp(1, 3);
+                let all_allowed_occupied_and_recent = (0..base_cap).all(|i| {
+                    snap.equipped_items
+                        .get(charm_slots[i].as_key())
+                        .is_some_and(|eq| (item.captured_at - eq.captured_at).num_seconds() <= 180)
+                });
+                let effective_cap = if all_allowed_occupied_and_recent && base_cap < 3 {
+                    base_cap + 1
+                } else {
+                    base_cap
+                };
+                let allowed_slots = &charm_slots[..effective_cap];
+
+                // 2. First empty slot within effective capacity
+                if let Some(empty) = allowed_slots
                     .iter()
-                    .find(|s| !snap.equipped_items.contains_key(s.as_key()));
-                if let Some(empty) = empty_slot {
+                    .find(|s| !snap.equipped_items.contains_key(s.as_key()))
+                {
                     item.slot = empty.clone();
                 } else {
-                    item.slot = GearSlot::Charm;
+                    // 3. All allowed charm slots occupied -> replace OLDEST captured charm (LRU)
+                    let oldest = allowed_slots
+                        .iter()
+                        .min_by_key(|s| {
+                            snap.equipped_items
+                                .get(s.as_key())
+                                .map(|e| e.captured_at)
+                                .unwrap_or(item.captured_at)
+                        })
+                        .cloned()
+                        .unwrap_or(GearSlot::Charm);
+                    item.slot = oldest;
                 }
             }
+        }
+
+        // Enforce 2H weapon / Bow+Quiver / Offhand compatibility within the same weapon set:
+        // (1) 2H weapons locking offhand clear Offhand1/Offhand2 unconditionally;
+        //     Bows (2H that don't lock offhand) clear Offhand1/Offhand2 unless it is a Quiver.
+        // (2) Equipping an offhand clears Weapon1/Weapon2 if it holds an incompatible 2H weapon
+        //     (locks_offhand(), or any 2H weapon when the new offhand is not a Quiver).
+        match item.slot {
+            GearSlot::Weapon1 | GearSlot::Weapon2 => {
+                let offhand_key = if item.slot == GearSlot::Weapon1 {
+                    "Offhand1"
+                } else {
+                    "Offhand2"
+                };
+                if item.locks_offhand() {
+                    snap.equipped_items.remove(offhand_key);
+                } else if item.is_two_handed() {
+                    let keep_quiver = snap
+                        .equipped_items
+                        .get(offhand_key)
+                        .is_some_and(EquippedItem::is_quiver);
+                    if !keep_quiver {
+                        snap.equipped_items.remove(offhand_key);
+                    }
+                }
+            }
+            GearSlot::Offhand1 | GearSlot::Offhand2 => {
+                let weapon_key = if item.slot == GearSlot::Offhand1 {
+                    "Weapon1"
+                } else {
+                    "Weapon2"
+                };
+                let offhand_is_quiver = item.is_quiver();
+                let weapon_incompatible = snap.equipped_items.get(weapon_key).is_some_and(|w| {
+                    w.locks_offhand() || (w.is_two_handed() && !offhand_is_quiver)
+                });
+                if weapon_incompatible {
+                    snap.equipped_items.remove(weapon_key);
+                }
+            }
+            _ => {}
         }
 
         let key = item.slot.as_key().to_string();
@@ -596,13 +755,12 @@ impl CoreState {
         key
     }
 
-    /// Upserts a captured gem into `snapshot.captured_gems` (deduplicated by name + kind).
+    /// Upserts a captured gem into `snapshot.captured_gems` (deduplicated by canonical name + kind).
     pub fn upsert_captured_gem(snap: &mut LiveCharacterSnapshot, gem: CapturedGem) -> CapturedGem {
-        let norm_name = gem.name.trim().to_lowercase();
         if let Some(existing) = snap
             .captured_gems
             .iter_mut()
-            .find(|g| g.name.trim().to_lowercase() == norm_name && g.kind == gem.kind)
+            .find(|g| same_canonical_skill_name(&g.name, &gem.name) && g.kind == gem.kind)
         {
             *existing = gem.clone();
         } else {
@@ -613,15 +771,165 @@ impl CoreState {
         gem
     }
 
+    /// Upserts a captured gem AND automatically builds/links `snapshot.skill_groups`:
+    /// - Active or Spirit Skill Gem -> creates/updates its `GemLinkGroup` (preserving existing supports)
+    ///   and selects it as `active_skill_group` so subsequent Support Gem Ctrl+C copies auto-link to it!
+    /// - Support Gem -> auto-attaches to `explicit_skill_target`, `active_skill_group`, or the latest
+    ///   skill group (up to 5 unique supports per skill).
+    ///
+    /// Returns a capture slot label (`"Skill:<name>"`, `"Support:<skill>"`, or `"Gem"`).
+    pub fn upsert_skill_gem_with_linking(
+        snap: &mut LiveCharacterSnapshot,
+        gem: CapturedGem,
+        active_skill_name: &mut Option<String>,
+        explicit_skill_target: Option<&str>,
+    ) -> String {
+        let saved = Self::upsert_captured_gem(snap, gem);
+        match saved.kind.as_str() {
+            "active" | "spirit" => {
+                if let Some(group) = snap
+                    .skill_groups
+                    .iter_mut()
+                    .find(|g| same_canonical_skill_name(&g.active_gem, &saved.name))
+                {
+                    group.active_gem = saved.name.clone();
+                    if saved.level.is_some() {
+                        group.level = saved.level;
+                    }
+                    if saved.quality.is_some() {
+                        group.quality = saved.quality;
+                    }
+                    group.slot = saved.kind.clone();
+                    group.enabled = true;
+                    group.source = saved.source.clone();
+                } else {
+                    snap.skill_groups.push(GemLinkGroup {
+                        slot: saved.kind.clone(),
+                        active_gem: saved.name.clone(),
+                        level: saved.level,
+                        quality: saved.quality,
+                        enabled: true,
+                        supports: Vec::new(),
+                        source: saved.source.clone(),
+                    });
+                }
+                *active_skill_name = Some(saved.name.clone());
+                format!("Skill:{}", saved.name)
+            }
+            "support" => {
+                let target_name = explicit_skill_target
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .or_else(|| active_skill_name.clone())
+                    .or_else(|| snap.skill_groups.last().map(|g| g.active_gem.clone()));
+                if let Some(target) = target_name {
+                    if let Some(group) = snap
+                        .skill_groups
+                        .iter_mut()
+                        .find(|g| same_canonical_skill_name(&g.active_gem, &target))
+                    {
+                        if !group
+                            .supports
+                            .iter()
+                            .any(|s| same_canonical_skill_name(s, &saved.name))
+                            && group.supports.len() < 5
+                        {
+                            group.supports.push(saved.name.clone());
+                        }
+                        let linked_to = group.active_gem.clone();
+                        return format!("Support:{linked_to}");
+                    }
+                }
+                "Gem".to_string()
+            }
+            _ => "Gem".to_string(),
+        }
+    }
+
+    /// Scans an open PoE 2 Skills panel (`G`) screenshot via Vision AI and merges all detected
+    /// skills, levels, and supports into `snapshot.skill_groups` (preserving existing Ctrl+C supports!).
+    pub async fn scan_skills_screen_image(
+        &self,
+        image_path: &Path,
+    ) -> Result<(usize, String, LiveCharacterSnapshot), crate::ai::AiError> {
+        let config = self.ai_config.read().await.clone();
+        let scan_res = run_ai_skills_screen_scan(&config, image_path).await?;
+        let count = scan_res.groups.len();
+        {
+            let mut snap = self.snapshot.write().await;
+            for incoming in scan_res.groups {
+                let incoming_name = incoming.active_gem.clone();
+                let incoming_level = incoming.level;
+                let incoming_quality = incoming.quality;
+                let incoming_slot = incoming.slot.clone();
+                if let Some(existing) = snap
+                    .skill_groups
+                    .iter_mut()
+                    .find(|g| same_canonical_skill_name(&g.active_gem, &incoming.active_gem))
+                {
+                    existing.active_gem = incoming.active_gem.clone();
+                    if incoming.level.is_some() {
+                        existing.level = incoming.level;
+                    }
+                    if incoming.quality.is_some() {
+                        existing.quality = incoming.quality;
+                    }
+                    if !incoming.slot.is_empty() {
+                        existing.slot = incoming.slot;
+                    }
+                    for sup in incoming.supports {
+                        if !existing
+                            .supports
+                            .iter()
+                            .any(|s| same_canonical_skill_name(s, &sup))
+                            && existing.supports.len() < 5
+                        {
+                            existing.supports.push(sup);
+                        }
+                    }
+                } else {
+                    snap.skill_groups.push(incoming);
+                }
+                for g in snap.captured_gems.iter_mut() {
+                    if (g.kind == "active" || g.kind == "spirit")
+                        && same_canonical_skill_name(&g.name, &incoming_name)
+                    {
+                        g.name = incoming_name.clone();
+                        if incoming_level.is_some() {
+                            g.level = incoming_level;
+                        }
+                        if incoming_quality.is_some() {
+                            g.quality = incoming_quality;
+                        }
+                        if incoming_slot.eq_ignore_ascii_case("active")
+                            || incoming_slot.eq_ignore_ascii_case("spirit")
+                        {
+                            g.kind = incoming_slot.to_lowercase();
+                        }
+                    }
+                }
+            }
+            snap.record_source(DataSource::ScreenVision);
+            snap.updated_at = Utc::now();
+        }
+        let updated_snap = self.persist_and_emit_snapshot().await;
+        let _ = self.refresh_stash_alerts().await;
+        Ok((count, scan_res.summary, updated_snap))
+    }
+
     /// Evaluates a `CapturedStashItem` using:
     /// 1. Instant equipped-item check (<1ms)
     /// 2. Persistent 500-item disk LRU cache (<5ms)
     /// 3. Parallel worker pool (up to 3 concurrent <30s AI evaluations) with live `pending_triage` tracking.
     pub async fn evaluate_stash_item(
         &self,
-        item: CapturedStashItem,
+        mut item: CapturedStashItem,
     ) -> Result<(EvaluatedDrop, CharacterLedger), crate::ai::AiError> {
         let config = self.ai_config.read().await.clone();
+        if config.english_game_names {
+            canonicalize_stash_item_to_english(&mut item);
+        }
         let snap = self.snapshot.read().await.clone();
         let ledger_snapshot = self.active_ledger().await;
 
@@ -671,8 +979,13 @@ impl CoreState {
         }
 
         // 2. Persistent 500-item Disk LRU Cache lookup (<5ms!)
-        let fingerprint =
-            compute_eval_fingerprint(&item, &snap, &ledger_snapshot, &config.response_language);
+        let fingerprint = compute_eval_fingerprint(
+            &item,
+            &snap,
+            &ledger_snapshot,
+            &config.response_language,
+            config.english_game_names,
+        );
         let cache_hit = {
             let mut cache = self.eval_cache.write().await;
             cache.get(&fingerprint, &item)
@@ -902,7 +1215,10 @@ impl CoreState {
         // Reconcile AI passive roadmap + Smart Stash level-unlock/rune alerts
         let key = LedgerStore::active_key_for_snapshot(&result);
         let tree = self.skilltree.read().await.clone();
-        let lang = self.ai_config.read().await.response_language.clone();
+        let (lang, en_names) = {
+            let cfg = self.ai_config.read().await;
+            (cfg.response_language.clone(), cfg.english_game_names)
+        };
         let (migrated, reconciled_count, active_ledger, next_rec, unlocked_stash_items) = {
             let mut store = self.ledger_store.write().await;
             let mut migrated = false;
@@ -928,7 +1244,7 @@ impl CoreState {
                 None
             };
             let (mut changed, unlocked_items) =
-                reconcile_ledger_and_stash(ledger, &result, &lang, level_transition_prev);
+                reconcile_ledger_and_stash(ledger, &result, &lang, en_names, level_transition_prev);
             if (had_passive_ops || changed > 0) && !ledger.passive_roadmap.is_empty() {
                 let prev = ledger.passive_roadmap.clone();
                 let validated =
@@ -942,7 +1258,8 @@ impl CoreState {
             let next = ledger
                 .passive_roadmap
                 .iter()
-                .find(|r| !r.completed)
+                .find(|r| !r.completed && r.kind != "ascendancy")
+                .or_else(|| ledger.passive_roadmap.iter().find(|r| !r.completed))
                 .cloned();
             (migrated, changed, ledger.clone(), next, unlocked_items)
         };
@@ -956,11 +1273,18 @@ impl CoreState {
         let gained_level = is_incremental && new_level > prev_level;
         let gained_quest_pts = is_incremental && new_quest_passives > prev_quest_passives;
         if gained_level || gained_quest_pts {
+            let format_next_step = |base_name: &str, rec: &crate::ledger::PassiveRecommendation| {
+                if rec.path_steps.len() > 1 {
+                    format!("{} → {base_name}", rec.path_steps[0])
+                } else {
+                    base_name.to_string()
+                }
+            };
             self.emit_level_up_alert(LevelUpAlertPayload {
                 level: new_level,
                 quest_passives: new_quest_passives.saturating_sub(prev_quest_passives),
-                next_passive_pt: next_rec.as_ref().map(|r| r.name_pt.clone()),
-                next_passive_en: next_rec.as_ref().map(|r| r.name_en.clone()),
+                next_passive_pt: next_rec.as_ref().map(|r| format_next_step(&r.name_pt, r)),
+                next_passive_en: next_rec.as_ref().map(|r| format_next_step(&r.name_en, r)),
                 reason: next_rec.as_ref().map(|r| r.reason.clone()),
                 unlocked_stash_items: if gained_level {
                     unlocked_stash_items
@@ -991,6 +1315,9 @@ impl CoreState {
             paths,
             clipboard_watcher_enabled: *self.clipboard_watcher_enabled.read().await,
             capture_mode: *self.capture_mode.read().await,
+            active_weapon_set: *self.active_weapon_set.read().await,
+            active_skill_group: self.active_skill_group.read().await.clone(),
+            english_game_names: ai_pub.english_game_names,
             log_watcher_active: *self.log_watcher_active.read().await,
             overlay_open: *self.overlay_open.read().await,
             overlay_mode: self.overlay_mode.read().await.clone(),
@@ -1216,12 +1543,27 @@ pub fn build_router(state: Arc<CoreState>) -> Router {
         .route("/api/sync/client-log", post(sync_client_log_handler))
         .route("/api/capture/clipboard", post(capture_clipboard_handler))
         .route("/api/capture/mode", post(set_capture_mode_handler))
+        .route(
+            "/api/capture/weapon-set",
+            post(set_active_weapon_set_handler),
+        )
         .route("/api/loadout/item/{slot}", delete(delete_item_handler))
         .route(
             "/api/loadout/jewel/{socket_id}",
             delete(delete_jewel_handler),
         )
         .route("/api/loadout/gem/{id}", delete(delete_gem_handler))
+        .route("/api/skills/active", post(set_active_skill_group_handler))
+        .route("/api/skills/group", post(upsert_skill_group_handler))
+        .route(
+            "/api/skills/group/{name}",
+            delete(delete_skill_group_handler),
+        )
+        .route(
+            "/api/skills/scan-image",
+            post(skills_scan_image_handler)
+                .route_layer(DefaultBodyLimit::max(MAX_VISION_BODY_BYTES)),
+        )
         .route("/api/passives/frontier", get(passives_frontier_handler))
         .route(
             "/api/passives/refresh-tree",
@@ -1387,9 +1729,54 @@ async fn sync_client_log_handler(
     }
 }
 
+fn is_talisman_item(item: &EquippedItem) -> bool {
+    let cls = item.item_class.to_lowercase();
+    let base = item.base_type.to_lowercase();
+    cls.contains("talisman")
+        || cls.contains("talismã")
+        || cls.contains("talisma")
+        || base.contains("talisman")
+        || base.contains("talismã")
+        || base.contains("talisma")
+}
+
+fn same_equipped_identity(a: &EquippedItem, b: &EquippedItem) -> bool {
+    let na = display_name_for_english(&a.name, true)
+        .trim()
+        .to_lowercase();
+    let nb = display_name_for_english(&b.name, true)
+        .trim()
+        .to_lowercase();
+    let ba = display_name_for_english(&a.base_type, true)
+        .trim()
+        .to_lowercase();
+    let bb = display_name_for_english(&b.base_type, true)
+        .trim()
+        .to_lowercase();
+    na == nb
+        && ba == bb
+        && a.item_level == b.item_level
+        && a.quality == b.quality
+        && a.implicits == b.implicits
+        && a.explicits == b.explicits
+}
+
+fn same_canonical_skill_name(a: &str, b: &str) -> bool {
+    let a_trim = a.trim();
+    let b_trim = b.trim();
+    if a_trim.eq_ignore_ascii_case(b_trim) || a_trim.to_lowercase() == b_trim.to_lowercase() {
+        return true;
+    }
+    let a_en = display_name_for_english(a_trim, true);
+    let b_en = display_name_for_english(b_trim, true);
+    a_en.eq_ignore_ascii_case(&b_en) || a_en.to_lowercase() == b_en.to_lowercase()
+}
+
 #[derive(Debug, Deserialize)]
 struct SetCaptureModeRequest {
     mode: CaptureMode,
+    #[serde(default)]
+    weapon_set: Option<u8>,
 }
 
 async fn set_capture_mode_handler(
@@ -1397,8 +1784,31 @@ async fn set_capture_mode_handler(
     Json(req): Json<SetCaptureModeRequest>,
 ) -> impl IntoResponse {
     *state.capture_mode.write().await = req.mode;
+    if let Some(ws) = req.weapon_set.filter(|&w| w == 1 || w == 2) {
+        *state.active_weapon_set.write().await = ws;
+    }
     state.emit_status_updated().await;
-    Json(serde_json::json!({ "mode": req.mode }))
+    Json(serde_json::json!({
+        "mode": req.mode,
+        "weapon_set": *state.active_weapon_set.read().await,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct SetActiveWeaponSetRequest {
+    weapon_set: u8,
+}
+
+async fn set_active_weapon_set_handler(
+    State(state): State<Arc<CoreState>>,
+    Json(req): Json<SetActiveWeaponSetRequest>,
+) -> impl IntoResponse {
+    if req.weapon_set != 1 && req.weapon_set != 2 {
+        return json_err(StatusCode::BAD_REQUEST, "weapon_set must be 1 or 2.").into_response();
+    }
+    *state.active_weapon_set.write().await = req.weapon_set;
+    state.emit_status_updated().await;
+    Json(serde_json::json!({ "weapon_set": req.weapon_set })).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -1407,6 +1817,8 @@ struct CaptureClipboardRequest {
     slot_override: Option<String>,
     mode: Option<CaptureMode>,
     stash_tag: Option<String>,
+    #[serde(default)]
+    weapon_set: Option<u8>,
 }
 
 async fn capture_clipboard_handler(
@@ -1421,9 +1833,24 @@ async fn capture_clipboard_handler(
 
     let is_jewel_socket_override =
         raw_slot_override.is_some_and(|s| s.starts_with("jewel_slot") || s.starts_with("Jewel:"));
+    let is_skill_override = raw_slot_override.is_some_and(|s| s.starts_with("Skill:"));
+    let explicit_skill_target = raw_slot_override
+        .and_then(|s| s.strip_prefix("Skill:"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     let slot_override = match raw_slot_override {
         Some(_) if is_jewel_socket_override => Some(GearSlot::Jewel),
+        Some(_) if is_skill_override => {
+            if explicit_skill_target.is_none() {
+                return json_err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Skill slot override requires a skill name after 'Skill:'",
+                )
+                .into_response();
+            }
+            None
+        }
         Some(raw_slot) => {
             let parsed_slot = GearSlot::from_key(raw_slot);
             if parsed_slot == GearSlot::Unknown {
@@ -1502,12 +1929,32 @@ async fn capture_clipboard_handler(
     }
 
     // Equip Mode: capture Equipment (incl. multi-Charm & socketed Jewels) + Gems cleanly
+    let en_names = state.ai_config.read().await.english_game_names;
+    let active_ws = req
+        .weapon_set
+        .filter(|&w| w == 1 || w == 2)
+        .unwrap_or(*state.active_weapon_set.read().await);
     match parsed {
-        ParsedClipboardEntry::Equipment(item) => {
-            let saved_item = item.clone();
+        ParsedClipboardEntry::Equipment(mut item) => {
+            if en_names {
+                canonicalize_equipped_item_to_english(&mut item);
+            }
             let key = {
                 let mut snap = state.snapshot.write().await;
-                CoreState::place_equipped_item(&mut snap, item, raw_slot_override)
+                let equip_override = if is_skill_override {
+                    None
+                } else {
+                    raw_slot_override
+                };
+                CoreState::place_equipped_item_with_set(&mut snap, item, equip_override, active_ws)
+            };
+            let saved_item = {
+                let snap = state.snapshot.read().await;
+                if let Some(sock_id) = key.strip_prefix("Jewel:") {
+                    snap.socketed_jewels.get(sock_id).cloned()
+                } else {
+                    snap.equipped_items.get(&key).cloned()
+                }
             };
 
             let _ = state.persist_and_emit_snapshot().await;
@@ -1515,21 +1962,33 @@ async fn capture_clipboard_handler(
             Json(serde_json::json!({
                 "kind": "equipment",
                 "slot": key,
+                "weapon_set": active_ws,
                 "item": saved_item,
             }))
             .into_response()
         }
-        ParsedClipboardEntry::Gem(gem) => {
-            let saved_gem = {
+        ParsedClipboardEntry::Gem(mut gem) => {
+            if en_names {
+                canonicalize_gem_to_english(&mut gem);
+            }
+            let gem_for_resp = gem.clone();
+            let link_slot = {
                 let mut snap = state.snapshot.write().await;
-                CoreState::upsert_captured_gem(&mut snap, gem)
+                let mut active_skill = state.active_skill_group.write().await;
+                CoreState::upsert_skill_gem_with_linking(
+                    &mut snap,
+                    gem,
+                    &mut active_skill,
+                    explicit_skill_target,
+                )
             };
             let _ = state.persist_and_emit_snapshot().await;
             let _ = state.refresh_stash_alerts().await;
+            state.emit_status_updated().await;
             Json(serde_json::json!({
                 "kind": "gem",
-                "slot": "Gem",
-                "gem": saved_gem,
+                "slot": link_slot,
+                "gem": gem_for_resp,
             }))
             .into_response()
         }
@@ -1594,6 +2053,230 @@ async fn delete_gem_handler(
     Json(serde_json::json!({ "removed": removed, "id": gem_id }))
 }
 
+#[derive(Debug, Deserialize)]
+struct SetActiveSkillGroupRequest {
+    active_gem: Option<String>,
+}
+
+async fn set_active_skill_group_handler(
+    State(state): State<Arc<CoreState>>,
+    Json(req): Json<SetActiveSkillGroupRequest>,
+) -> impl IntoResponse {
+    let next = req
+        .active_gem
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    *state.active_skill_group.write().await = next.clone();
+    state.emit_status_updated().await;
+    Json(serde_json::json!({ "active_skill_group": next }))
+}
+
+#[derive(Debug, Deserialize)]
+struct UpsertSkillGroupRequest {
+    active_gem: String,
+    level: Option<u32>,
+    quality: Option<u32>,
+    slot: Option<String>,
+    supports: Option<Vec<String>>,
+    enabled: Option<bool>,
+}
+
+async fn upsert_skill_group_handler(
+    State(state): State<Arc<CoreState>>,
+    Json(req): Json<UpsertSkillGroupRequest>,
+) -> impl IntoResponse {
+    let trimmed = req.active_gem.trim();
+    if trimmed.is_empty() || trimmed.len() > 80 {
+        return json_err(StatusCode::BAD_REQUEST, "Invalid active_gem name.").into_response();
+    }
+    let en_names = state.ai_config.read().await.english_game_names;
+    let resolved_name = display_name_for_english(trimmed, en_names);
+
+    let normalized_supports: Option<Vec<String>> = req.supports.map(|list| {
+        let mut out = Vec::new();
+        for s in list {
+            let t = s.trim();
+            if t.is_empty() {
+                continue;
+            }
+            let sup = display_name_for_english(t, en_names);
+            if !out
+                .iter()
+                .any(|x: &String| same_canonical_skill_name(x, &sup))
+                && out.len() < 5
+            {
+                out.push(sup);
+            }
+        }
+        out
+    });
+
+    {
+        let mut snap = state.snapshot.write().await;
+        if let Some(existing) = snap
+            .skill_groups
+            .iter_mut()
+            .find(|g| same_canonical_skill_name(&g.active_gem, &resolved_name))
+        {
+            existing.active_gem = resolved_name.clone();
+            if let Some(lvl) = req.level {
+                existing.level = Some(lvl.clamp(1, 40));
+            }
+            if let Some(q) = req.quality {
+                existing.quality = Some(q.min(30));
+            }
+            if let Some(slot) = req.slot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                existing.slot = slot.to_string();
+            }
+            if let Some(sups) = normalized_supports {
+                existing.supports = sups;
+            }
+            if let Some(en) = req.enabled {
+                existing.enabled = en;
+            }
+        } else {
+            snap.skill_groups.push(GemLinkGroup {
+                slot: req
+                    .slot
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("active")
+                    .to_string(),
+                active_gem: resolved_name.clone(),
+                level: req.level.map(|l| l.clamp(1, 40)),
+                quality: req.quality.map(|q| q.min(30)),
+                enabled: req.enabled.unwrap_or(true),
+                supports: normalized_supports.unwrap_or_default(),
+                source: DataSource::Clipboard,
+            });
+        }
+        for g in snap.captured_gems.iter_mut() {
+            if (g.kind == "active" || g.kind == "spirit")
+                && same_canonical_skill_name(&g.name, &resolved_name)
+            {
+                g.name = resolved_name.clone();
+                if let Some(lvl) = req.level {
+                    g.level = Some(lvl.clamp(1, 40));
+                }
+                if let Some(q) = req.quality {
+                    g.quality = Some(q.min(30));
+                }
+                if let Some(slot) = req.slot.as_deref().map(str::trim) {
+                    if slot.eq_ignore_ascii_case("active") || slot.eq_ignore_ascii_case("spirit") {
+                        g.kind = slot.to_lowercase();
+                    }
+                }
+            }
+        }
+        snap.updated_at = Utc::now();
+    }
+    *state.active_skill_group.write().await = Some(resolved_name);
+    let snapshot = state.persist_and_emit_snapshot().await;
+    let _ = state.refresh_stash_alerts().await;
+    state.emit_status_updated().await;
+    Json(snapshot).into_response()
+}
+
+async fn delete_skill_group_handler(
+    State(state): State<Arc<CoreState>>,
+    AxumPath(name): AxumPath<String>,
+) -> impl IntoResponse {
+    let target = name.trim();
+    let removed = {
+        let mut snap = state.snapshot.write().await;
+        let before = snap.skill_groups.len();
+        snap.skill_groups
+            .retain(|g| !same_canonical_skill_name(&g.active_gem, target));
+        let did_remove = snap.skill_groups.len() != before;
+        if did_remove {
+            snap.captured_gems.retain(|g| {
+                !((g.kind == "active" || g.kind == "spirit")
+                    && same_canonical_skill_name(&g.name, target))
+            });
+            snap.updated_at = Utc::now();
+        }
+        did_remove
+    };
+    if removed {
+        let mut active = state.active_skill_group.write().await;
+        if active
+            .as_deref()
+            .is_some_and(|a| same_canonical_skill_name(a, target))
+        {
+            *active = None;
+        }
+        drop(active);
+        let _ = state.persist_and_emit_snapshot().await;
+        let _ = state.refresh_stash_alerts().await;
+        state.emit_status_updated().await;
+    }
+    Json(serde_json::json!({ "removed": removed, "active_gem": name }))
+}
+
+#[derive(Debug, Deserialize)]
+struct SkillsScanImageRequest {
+    image_base64: String,
+    mime_type: Option<String>,
+}
+
+async fn skills_scan_image_handler(
+    State(state): State<Arc<CoreState>>,
+    Json(req): Json<SkillsScanImageRequest>,
+) -> impl IntoResponse {
+    let raw_b64 = req
+        .image_base64
+        .trim()
+        .split_once(",")
+        .map(|(_, rest)| rest)
+        .unwrap_or(req.image_base64.trim());
+    let bytes = match STANDARD.decode(raw_b64) {
+        Ok(b) if !b.is_empty() && b.len() <= 8 * 1024 * 1024 => b,
+        Ok(_) => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "Image payload must be between 1 byte and 8 MB.",
+            )
+            .into_response()
+        }
+        Err(e) => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid base64 image: {e}"),
+            )
+            .into_response()
+        }
+    };
+    let ext = match req.mime_type.as_deref() {
+        Some("image/jpeg") => "jpg",
+        Some("image/webp") => "webp",
+        _ => "png",
+    };
+    let tmp_img =
+        match tokio::task::spawn_blocking(move || PrivateTempImage::create_with_bytes(ext, &bytes))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()))
+        {
+            Ok(img) => img,
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        };
+
+    let res = state.scan_skills_screen_image(tmp_img.path()).await;
+    drop(tmp_img);
+    match res {
+        Ok((skills_count, summary, snapshot)) => Json(serde_json::json!({
+            "skills_count": skills_count,
+            "summary": summary,
+            "snapshot": snapshot,
+        }))
+        .into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
 /* ==================== AI Provider & Ledger Handlers ==================== */
 
 async fn ai_status_handler(State(state): State<Arc<CoreState>>) -> impl IntoResponse {
@@ -1605,17 +2288,21 @@ async fn ai_config_handler(
     State(state): State<Arc<CoreState>>,
     Json(update): Json<AiConfigUpdate>,
 ) -> impl IntoResponse {
-    let (lang_changed, public) = {
+    let (display_changed, public) = {
         let mut cfg = state.ai_config.write().await;
         let prev_lang = cfg.response_language.clone();
+        let prev_en_names = cfg.english_game_names;
         if let Err(e) = cfg.apply_update(update) {
             return json_err(StatusCode::BAD_REQUEST, e.to_string()).into_response();
         }
-        (cfg.response_language != prev_lang, cfg.public_status())
+        (
+            cfg.response_language != prev_lang || cfg.english_game_names != prev_en_names,
+            cfg.public_status(),
+        )
     };
     state.persist_ai_config().await;
     state.emit_status_updated().await;
-    if lang_changed {
+    if display_changed {
         let _ = state.refresh_stash_alerts().await;
     }
     Json(public).into_response()
@@ -1922,27 +2609,45 @@ async fn ledger_choose_passive_handler(
         reconcile_ledger_with_snapshot(ledger, &snap);
 
         let mut label = canonical_id.clone();
+        let mut chosen_path_ids: Vec<String> = Vec::new();
         if let Some(rec) = ledger.passive_roadmap.iter_mut().find(|r| {
             r.id.eq_ignore_ascii_case(&passive_id) || r.id.eq_ignore_ascii_case(&canonical_id)
         }) {
             rec.completed = true;
-            label = if !rec.name_pt.is_empty() {
-                rec.name_pt.clone()
-            } else {
+            chosen_path_ids = rec.path_ids.clone();
+            label = if !rec.name_en.is_empty() {
                 rec.name_en.clone()
+            } else {
+                rec.name_pt.clone()
             };
         } else if let Some(node) = resolved_node {
             label = node.n.clone();
         }
 
+        // Record full connected path_ids (so multi-hop choices advance along real connected edges)
         if !canonical_id.is_empty()
-            && !already_allocated
-            && !ledger
-                .planned_passive_ids
+            && !chosen_path_ids
                 .iter()
-                .any(|pid| pid.eq_ignore_ascii_case(&canonical_id))
+                .any(|p| p.eq_ignore_ascii_case(&canonical_id))
         {
-            ledger.planned_passive_ids.push(canonical_id.clone());
+            chosen_path_ids.push(canonical_id.clone());
+        }
+
+        for pid_step in chosen_path_ids {
+            let step_allocated = snap
+                .allocated_passives
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case(&pid_step))
+                || (pid_step.eq_ignore_ascii_case(&canonical_id) && already_allocated);
+            if !pid_step.is_empty()
+                && !step_allocated
+                && !ledger
+                    .planned_passive_ids
+                    .iter()
+                    .any(|pid| pid.eq_ignore_ascii_case(&pid_step))
+            {
+                ledger.planned_passive_ids.push(pid_step);
+            }
         }
 
         ledger.decisions.push(LedgerDecision {
@@ -1990,13 +2695,18 @@ async fn ledger_choose_passive_handler(
                 }
             }
         } else {
-            // Offline / AI unconfigured: refresh directly from official GGG graph frontier!
-            let next_frontier = tree.compute_frontier(&snap, &planned_ids, 10, 8);
+            // Offline / AI unconfigured: refresh directly from official GGG connected graph frontier!
+            let next_frontier = tree.compute_frontier(
+                &snap,
+                &planned_ids,
+                crate::skilltree::MAX_NEXT_MAIN_HOPS,
+                crate::skilltree::MAX_NEXT_ASC_HOPS,
+            );
             let candidates: Vec<_> = next_frontier
-                .reachable_ascendancy
+                .reachable_main
                 .into_iter()
-                .take(2)
-                .chain(next_frontier.reachable_main.into_iter().take(6))
+                .take(5)
+                .chain(next_frontier.reachable_ascendancy.into_iter().take(1))
                 .enumerate()
                 .map(|(i, c)| crate::ledger::PassiveRecommendation {
                     id: c.node_id,
@@ -2014,6 +2724,7 @@ async fn ledger_choose_passive_handler(
                     completed: false,
                     hop_cost: Some(c.hop_cost),
                     path_steps: c.path_names,
+                    path_ids: c.path_ids,
                     stats: c.stats,
                 })
                 .collect();
@@ -2079,7 +2790,12 @@ async fn delete_jewel_handler(
 async fn passives_frontier_handler(State(state): State<Arc<CoreState>>) -> impl IntoResponse {
     let snap = state.snapshot.read().await.clone();
     let tree = state.skilltree.read().await.clone();
-    let frontier = tree.compute_frontier(&snap, &[], 8, 8);
+    let frontier = tree.compute_frontier(
+        &snap,
+        &[],
+        crate::skilltree::MAX_NEXT_MAIN_HOPS,
+        crate::skilltree::MAX_NEXT_ASC_HOPS,
+    );
     let tree_status = tree.status();
     Json(serde_json::json!({
         "tree": tree_status,
@@ -2172,11 +2888,19 @@ async fn equip_evaluated_drop_into_snapshot(
         .map(GearSlot::from_key)
         .filter(|s| *s != GearSlot::Unknown);
 
-    if drop_entry.item.category == "gem" {
-        let gem = CapturedGem {
+    let en_names = state.ai_config.read().await.english_game_names;
+    let active_ws = *state.active_weapon_set.read().await;
+    let is_gem = drop_entry.item.category == "gem";
+    if is_gem {
+        let raw_kind = drop_entry.item.base_type.trim().to_lowercase();
+        let kind = match raw_kind.as_str() {
+            "active" | "support" | "spirit" | "uncut" => raw_kind,
+            _ => infer_gem_kind(&drop_entry.item.item_class, &drop_entry.item.name).to_string(),
+        };
+        let mut gem = CapturedGem {
             id: drop_entry.item.id.clone(),
             name: drop_entry.item.name.clone(),
-            kind: drop_entry.item.base_type.clone(),
+            kind,
             item_class: drop_entry.item.item_class.clone(),
             level: drop_entry.item.item_level,
             quality: drop_entry.item.quality,
@@ -2189,17 +2913,28 @@ async fn equip_evaluated_drop_into_snapshot(
             source: drop_entry.item.source.clone(),
             captured_at: Utc::now(),
         };
+        if en_names {
+            canonicalize_gem_to_english(&mut gem);
+        }
         {
             let mut snap = state.snapshot.write().await;
-            CoreState::upsert_captured_gem(&mut snap, gem);
+            let mut active_skill = state.active_skill_group.write().await;
+            CoreState::upsert_skill_gem_with_linking(&mut snap, gem, &mut active_skill, None);
         }
-    } else if let Some(eq) = drop_entry.item.to_equipped(slot_override) {
+    } else if let Some(mut eq) = drop_entry.item.to_equipped(slot_override) {
+        if en_names {
+            canonicalize_equipped_item_to_english(&mut eq);
+        }
         let mut snap = state.snapshot.write().await;
-        CoreState::place_equipped_item(&mut snap, eq, explicit_slot);
+        CoreState::place_equipped_item_with_set(&mut snap, eq, explicit_slot, active_ws);
     } else {
         return Err("This item is not equippable into a gear slot.".to_string());
     }
-    Ok(state.persist_and_emit_snapshot().await)
+    let snapshot = state.persist_and_emit_snapshot().await;
+    if is_gem {
+        state.emit_status_updated().await;
+    }
+    Ok(snapshot)
 }
 
 async fn ledger_equip_triage_handler(
@@ -2229,12 +2964,15 @@ async fn ledger_equip_triage_handler(
             Err(e) => return json_err(StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
         };
 
-    let lang = state.ai_config.read().await.response_language.clone();
+    let (lang, en_names) = {
+        let cfg = state.ai_config.read().await;
+        (cfg.response_language.clone(), cfg.english_game_names)
+    };
     {
         let mut store = state.ledger_store.write().await;
         let ledger = store.get_or_create_mut(&key);
         ledger.triage_items.retain(|t| t.id != eval_id);
-        reconcile_stash_with_snapshot(ledger, &snapshot, &lang, None);
+        reconcile_stash_with_snapshot(ledger, &snapshot, &lang, en_names, None);
         ledger.updated_at = Utc::now();
     }
     let ledger = state.persist_and_emit_active_ledger().await;
@@ -2248,7 +2986,10 @@ async fn ledger_hold_triage_handler(
 ) -> impl IntoResponse {
     let snap = state.snapshot.read().await.clone();
     let key = LedgerStore::active_key_for_snapshot(&snap);
-    let lang = state.ai_config.read().await.response_language.clone();
+    let (lang, en_names) = {
+        let cfg = state.ai_config.read().await;
+        (cfg.response_language.clone(), cfg.english_game_names)
+    };
     let stashed = {
         let mut store = state.ledger_store.write().await;
         let ledger = store.get_or_create_mut(&key);
@@ -2289,7 +3030,7 @@ async fn ledger_hold_triage_handler(
                                 ParsedClipboardEntry::Other(drop.item.clone())
                             }
                         });
-                    match classify_clipboard_entry_to_stash(entry, None, &lang) {
+                    match classify_clipboard_entry_to_stash(entry, None, &lang, en_names) {
                         StashCaptureOutcome::HeldGear(_) => {
                             push_held_gear_drop(ledger, drop);
                         }
@@ -2299,7 +3040,7 @@ async fn ledger_hold_triage_handler(
                     }
                     ledger.updated_at = Utc::now();
                 }
-                reconcile_stash_with_snapshot(ledger, &snap, &lang, None);
+                reconcile_stash_with_snapshot(ledger, &snap, &lang, en_names, None);
                 true
             }
         }
@@ -2338,12 +3079,15 @@ async fn ledger_equip_held_handler(
             Err(e) => return json_err(StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
         };
 
-    let lang = state.ai_config.read().await.response_language.clone();
+    let (lang, en_names) = {
+        let cfg = state.ai_config.read().await;
+        (cfg.response_language.clone(), cfg.english_game_names)
+    };
     {
         let mut store = state.ledger_store.write().await;
         let ledger = store.get_or_create_mut(&key);
         ledger.held_items.retain(|t| t.id != eval_id);
-        reconcile_stash_with_snapshot(ledger, &snapshot, &lang, None);
+        reconcile_stash_with_snapshot(ledger, &snapshot, &lang, en_names, None);
         ledger.updated_at = Utc::now();
     }
     let ledger = state.persist_and_emit_active_ledger().await;
@@ -2386,13 +3130,16 @@ async fn ledger_delete_held_handler(
     AxumPath(eval_id): AxumPath<String>,
 ) -> impl IntoResponse {
     let snap = state.snapshot.read().await.clone();
-    let lang = state.ai_config.read().await.response_language.clone();
+    let (lang, en_names) = {
+        let cfg = state.ai_config.read().await;
+        (cfg.response_language.clone(), cfg.english_game_names)
+    };
     let key = LedgerStore::active_key_for_snapshot(&snap);
     {
         let mut store = state.ledger_store.write().await;
         let ledger = store.get_or_create_mut(&key);
         ledger.held_items.retain(|t| t.id != eval_id);
-        reconcile_stash_with_snapshot(ledger, &snap, &lang, None);
+        reconcile_stash_with_snapshot(ledger, &snap, &lang, en_names, None);
         ledger.updated_at = Utc::now();
     }
     let updated = state.persist_and_emit_active_ledger().await;
@@ -2501,7 +3248,10 @@ async fn stash_upsert_item_handler(
     }
 
     let snap = state.snapshot.read().await.clone();
-    let lang = state.ai_config.read().await.response_language.clone();
+    let (lang, en_names) = {
+        let cfg = state.ai_config.read().await;
+        (cfg.response_language.clone(), cfg.english_game_names)
+    };
     let key = LedgerStore::active_key_for_snapshot(&snap);
 
     let spec = canonicalize_stash_stack_fields(
@@ -2514,10 +3264,16 @@ async fn stash_upsert_item_handler(
         &lang,
     );
 
+    let stored_name = if en_names && !spec.canonical_en.is_empty() {
+        spec.canonical_en.clone()
+    } else {
+        spec.name
+    };
+
     let item = StashStackItem {
         id: spec.id,
         drawer: spec.drawer,
-        name: spec.name,
+        name: stored_name,
         canonical_en: spec.canonical_en,
         kind: spec.kind,
         quantity: req.quantity.clamp(1, 999_999),
@@ -2533,7 +3289,7 @@ async fn stash_upsert_item_handler(
         let mut store = state.ledger_store.write().await;
         let ledger = store.get_or_create_mut(&key);
         upsert_stash_stack(&mut ledger.smart_stash, item, UpsertQuantityMode::Set);
-        reconcile_stash_with_snapshot(ledger, &snap, &lang, None);
+        reconcile_stash_with_snapshot(ledger, &snap, &lang, en_names, None);
         ledger.updated_at = Utc::now();
     }
     let updated = state.persist_and_emit_active_ledger().await;
@@ -2552,7 +3308,10 @@ async fn stash_adjust_quantity_handler(
     Json(req): Json<AdjustStashQuantityRequest>,
 ) -> impl IntoResponse {
     let snap = state.snapshot.read().await.clone();
-    let lang = state.ai_config.read().await.response_language.clone();
+    let (lang, en_names) = {
+        let cfg = state.ai_config.read().await;
+        (cfg.response_language.clone(), cfg.english_game_names)
+    };
     let key = LedgerStore::active_key_for_snapshot(&snap);
     let result = {
         let mut store = state.ledger_store.write().await;
@@ -2582,7 +3341,7 @@ async fn stash_adjust_quantity_handler(
             adjust_stash_stack_quantity(&mut ledger.smart_stash, &item_id, req.delta.unwrap_or(-1))
         };
         if res.is_some() {
-            reconcile_stash_with_snapshot(ledger, &snap, &lang, None);
+            reconcile_stash_with_snapshot(ledger, &snap, &lang, en_names, None);
             ledger.updated_at = Utc::now();
         }
         res
@@ -2600,13 +3359,16 @@ async fn stash_delete_item_handler(
     AxumPath(item_id): AxumPath<String>,
 ) -> impl IntoResponse {
     let snap = state.snapshot.read().await.clone();
-    let lang = state.ai_config.read().await.response_language.clone();
+    let (lang, en_names) = {
+        let cfg = state.ai_config.read().await;
+        (cfg.response_language.clone(), cfg.english_game_names)
+    };
     let key = LedgerStore::active_key_for_snapshot(&snap);
     {
         let mut store = state.ledger_store.write().await;
         let ledger = store.get_or_create_mut(&key);
         ledger.smart_stash.items.retain(|i| i.id != item_id);
-        reconcile_stash_with_snapshot(ledger, &snap, &lang, None);
+        reconcile_stash_with_snapshot(ledger, &snap, &lang, en_names, None);
         ledger.updated_at = Utc::now();
     }
     let updated = state.persist_and_emit_active_ledger().await;
@@ -2650,7 +3412,13 @@ async fn stash_audit_handler(
         }
         ledger.smart_stash.last_audit_summary = Some(audit.summary.clone());
         ledger.smart_stash.last_audit_at = Some(Utc::now());
-        reconcile_stash_with_snapshot(ledger, &latest_snap, &cfg.response_language, None);
+        reconcile_stash_with_snapshot(
+            ledger,
+            &latest_snap,
+            &cfg.response_language,
+            cfg.english_game_names,
+            None,
+        );
         ledger.updated_at = Utc::now();
     }
     let updated_ledger = state.persist_and_emit_active_ledger().await;

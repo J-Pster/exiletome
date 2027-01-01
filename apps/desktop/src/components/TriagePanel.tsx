@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { Archive, Check, ChevronDown, ChevronUp, Clock, Database, Loader2, X } from 'lucide-react';
 import { COPY, SLOT_LABELS } from '../i18n';
 import { DropVerdict, EvaluatedDrop, GearSlot, Language, PendingTriageItem } from '../types';
+import { displayGameName, displayItemClass, displayItemTitles } from '../utils/englishNames';
 import { SlotRpgIcon, VerdictIcon } from './RpgIcons';
 
 interface TriagePanelProps {
   lang: Language;
+  englishNames?: boolean;
   drops: EvaluatedDrop[];
   pendingItems?: PendingTriageItem[];
   evaluatingLabel?: string | null;
@@ -86,6 +88,7 @@ function remainingMinutesLabel(evaluatedAt: string): string | null {
  */
 export function TriagePanel({
   lang,
+  englishNames = true,
   drops,
   pendingItems = [],
   evaluatingLabel,
@@ -223,15 +226,28 @@ export function TriagePanel({
               <SlotRpgIcon slot={slotKey} itemClass={activeDrop.item.item_class} size={22} />
             </span>
             <div className="verdict-item-titles">
-              <div className={`verdict-item-name rar-${activeDrop.item.rarity.toLowerCase()}`}>
-                {activeDrop.item.name}
-              </div>
-              <div className="verdict-item-sub">
-                {activeDrop.item.base_type || activeDrop.item.item_class}
-                {activeDrop.equipped_item_name
-                  ? ` · ${t.char.vsEquipped} ${activeDrop.equipped_item_name}`
-                  : ''}
-              </div>
+              {(() => {
+                const titles = displayItemTitles(activeDrop.item, englishNames);
+                const subBase =
+                  titles.base || displayItemClass(activeDrop.item.item_class, englishNames);
+                const eqName = activeDrop.equipped_item_name
+                  ? activeDrop.equipped_item_name
+                      .split(' / ')
+                      .map((part) => displayGameName(part, englishNames))
+                      .join(' / ')
+                  : null;
+                return (
+                  <>
+                    <div className={`verdict-item-name rar-${activeDrop.item.rarity.toLowerCase()}`}>
+                      {titles.title}
+                    </div>
+                    <div className="verdict-item-sub">
+                      {subBase}
+                      {eqName ? ` · ${t.char.vsEquipped} ${eqName}` : ''}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
 
@@ -362,7 +378,7 @@ export function TriagePanel({
                   {verdictLabel(d.verdict, dGem, dCanEquip, t)} · {d.score}
                 </span>
                 <span className={`triage-pill-name rar-${d.item.rarity.toLowerCase()}`}>
-                  {d.item.name}
+                  {displayItemTitles(d.item, englishNames).title}
                 </span>
                 <span className="triage-pill-slot">
                   {d.from_cache

@@ -22,7 +22,7 @@ import {
   Language,
   LiveCharacterSnapshot,
 } from '../types';
-import { SetupPhase } from '../utils/stats';
+import { SetupPhase, twoHandedLocksOffhand } from '../utils/stats';
 import { MarkdownBody } from './MarkdownBody';
 import {
   GiBookAura,
@@ -40,6 +40,7 @@ interface StrategistViewProps {
   ledger: CharacterLedger | null;
   busy: boolean;
   aiBusy: boolean;
+  pendingUserMessage: string | null;
   setupPhase: SetupPhase;
   reconfiguring: boolean;
   onSetSetupPhase: (phase: SetupPhase) => void;
@@ -78,6 +79,7 @@ export function StrategistView({
   ledger,
   busy,
   aiBusy,
+  pendingUserMessage,
   setupPhase,
   reconfiguring,
   onSetSetupPhase,
@@ -120,7 +122,7 @@ export function StrategistView({
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [ledger?.chat_history.length, aiBusy]);
+  }, [ledger?.chat_history.length, pendingUserMessage, aiBusy]);
 
   const chatTurns = ledger?.chat_history ?? [];
 
@@ -277,14 +279,16 @@ export function StrategistView({
     try {
       await onSendChat(trimmed, false);
     } catch (err) {
+      setChatInput(trimmed);
       setChatError(err instanceof Error ? err.message : String(err));
     }
   };
 
   const passiveCount = Object.keys(snapshot.allocated_passives).length;
+  const w1LocksOffhand = twoHandedLocksOffhand(snapshot.equipped_items.Weapon1);
   const activeGearSlots: GearSlot[] = [
     'Weapon1',
-    'Offhand1',
+    ...(w1LocksOffhand ? [] : (['Offhand1'] as GearSlot[])),
     'Helmet',
     'BodyArmour',
     'Gloves',
@@ -298,7 +302,10 @@ export function StrategistView({
     'Charm',
   ];
   const gearCount = activeGearSlots.filter((s) => Boolean(snapshot.equipped_items[s])).length;
-  const gemCount = (snapshot.captured_gems ?? []).length;
+  const gemCount = new Set([
+    ...(snapshot.captured_gems ?? []).map((g) => g.name.trim().toLowerCase()),
+    ...(snapshot.skill_groups ?? []).map((g) => g.active_gem.trim().toLowerCase()),
+  ]).size;
 
   /* ==================== SETUP MODE (Persisted Phase: Provider | 3 Paths | Custom Chat) ==================== */
   if (showSetup) {
@@ -511,7 +518,7 @@ export function StrategistView({
                   {passiveCount} {t.strat.passivesLabel}
                 </span>
                 <span className="rpg-chip">
-                  {gearCount}/13 {t.strat.gearLabel}
+                  {gearCount}/{activeGearSlots.length} {t.strat.gearLabel}
                 </span>
                 <span className="rpg-chip">
                   {gemCount} {t.strat.gemsLabel}
@@ -628,6 +635,9 @@ export function StrategistView({
             <div className="chat-stream">
               {chatTurns.map((turn) => (
                 <div key={turn.id} className={`chat-msg ${turn.role === 'user' ? 'is-user' : 'is-ai'}`}>
+                  <div className="chat-msg-sender">
+                    {turn.role === 'user' ? t.strat.youLabel : t.strat.strategistLabel}
+                  </div>
                   {turn.role === 'user' ? (
                     <div className="chat-user-text">{turn.content}</div>
                   ) : (
@@ -635,6 +645,12 @@ export function StrategistView({
                   )}
                 </div>
               ))}
+              {pendingUserMessage && (
+                <div className="chat-msg is-user is-pending">
+                  <div className="chat-msg-sender">{t.strat.youLabel}</div>
+                  <div className="chat-user-text">{pendingUserMessage}</div>
+                </div>
+              )}
               {aiBusy && <div className="chat-thinking-line">{t.strat.thinking}</div>}
               <div ref={chatEndRef} />
             </div>
@@ -701,6 +717,9 @@ export function StrategistView({
         <div className="chat-stream">
           {chatTurns.map((turn) => (
             <div key={turn.id} className={`chat-msg ${turn.role === 'user' ? 'is-user' : 'is-ai'}`}>
+              <div className="chat-msg-sender">
+                {turn.role === 'user' ? t.strat.youLabel : t.strat.strategistLabel}
+              </div>
               {turn.role === 'user' ? (
                 <div className="chat-user-text">{turn.content}</div>
               ) : (
@@ -724,6 +743,12 @@ export function StrategistView({
               )}
             </div>
           ))}
+          {pendingUserMessage && (
+            <div className="chat-msg is-user is-pending">
+              <div className="chat-msg-sender">{t.strat.youLabel}</div>
+              <div className="chat-user-text">{pendingUserMessage}</div>
+            </div>
+          )}
           {aiBusy && <div className="chat-thinking-line">{t.strat.thinking}</div>}
           <div ref={chatEndRef} />
         </div>
@@ -867,7 +892,7 @@ export function StrategistView({
                   const meta = SLOT_LABELS[slotKey];
                   const slotLabel =
                     slotKey !== 'Unknown' ? (lang === 'en' ? meta.en : meta.pt) : sp.slot;
-                  const urg = sp.urgency.toLowerCase();
+                  const urg = (sp.urgency ?? 'medium').toLowerCase();
                   const urgLabel =
                     urg === 'high'
                       ? t.strat.urgencyHigh
@@ -888,7 +913,7 @@ export function StrategistView({
                         </span>
                       </div>
                       <div className="delta-pills">
-                        {sp.target_mods.slice(0, 4).map((m, i) => (
+                        {(sp.target_mods ?? []).slice(0, 4).map((m, i) => (
                           <span key={i} className="delta-pill">
                             {m}
                           </span>

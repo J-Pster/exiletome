@@ -4,6 +4,10 @@ use exiletome_core::clipboard::{
     is_poe_clipboard_item, parse_poe2_clipboard_any, ParsedClipboardEntry,
 };
 use exiletome_core::discovery::discover_poe2_paths;
+use exiletome_core::english_names::{
+    canonicalize_equipped_item_to_english, canonicalize_gem_to_english,
+    canonicalize_stash_item_to_english,
+};
 use exiletome_core::gnome_bridge::detect_gnome_bridge_status;
 use exiletome_core::ledger::{CharacterLedger, EvaluatedDrop};
 use exiletome_core::models::{
@@ -445,6 +449,19 @@ async fn set_capture_mode(
 }
 
 #[tauri::command]
+async fn set_active_weapon_set(
+    weapon_set: u8,
+    state: State<'_, DesktopState>,
+) -> Result<u8, String> {
+    if weapon_set != 1 && weapon_set != 2 {
+        return Err("weapon_set must be 1 or 2.".to_string());
+    }
+    *state.core.active_weapon_set.write().await = weapon_set;
+    state.core.emit_status_updated().await;
+    Ok(weapon_set)
+}
+
+#[tauri::command]
 async fn open_overlay_window(
     mode: String,
     app: AppHandle,
@@ -537,6 +554,31 @@ async fn scan_stash_tab_now(
 }
 
 #[tauri::command]
+async fn scan_skills_screen_now(
+    state: State<'_, DesktopState>,
+) -> Result<serde_json::Value, String> {
+    if state
+        .scan_in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("A screen scan is already in progress.".to_string());
+    }
+    let _scan_guard = ScanInFlightGuard(Arc::clone(&state.scan_in_flight));
+    let png = capture_passive_screen_png().await?;
+    let res = state.core.scan_skills_screen_image(png.path()).await;
+    drop(png);
+    match res {
+        Ok((skills_count, summary, snapshot)) => Ok(serde_json::json!({
+            "skills_count": skills_count,
+            "summary": summary,
+            "snapshot": snapshot,
+        })),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[tauri::command]
 async fn sync_client_log_now(
     state: State<'_, DesktopState>,
 ) -> Result<LiveCharacterSnapshot, String> {
@@ -585,7 +627,21 @@ fn spawn_core_event_bridge(app: AppHandle, core: Arc<CoreState>) {
                     let _ = app.emit("exiletome://drop-evaluated", &eval);
                 }
                 Ok(CoreEvent::LevelUpAlert(alert)) => {
-                    let has_passive = alert.next_passive_pt.is_some();
+                    let en_names = core.ai_config.read().await.english_game_names;
+                    let next_passive = if en_names {
+                        alert
+                            .next_passive_en
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .or(alert.next_passive_pt.as_deref())
+                    } else {
+                        alert
+                            .next_passive_pt
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .or(alert.next_passive_en.as_deref())
+                    };
+                    let has_passive = next_passive.is_some();
                     let has_stash_unlocks = !alert.unlocked_stash_items.is_empty();
                     if has_passive || has_stash_unlocks {
                         let title = match alert.level {
@@ -599,10 +655,10 @@ fn spawn_core_event_bridge(app: AppHandle, core: Arc<CoreState>) {
                         if has_stash_unlocks {
                             parts.push(format!("Baú: {}", alert.unlocked_stash_items.join(", ")));
                         }
-                        if let Some(ref next_pt) = alert.next_passive_pt {
+                        if let Some(next_name) = next_passive {
                             match alert.reason {
-                                Some(ref r) => parts.push(format!("{next_pt} — {r}")),
-                                None => parts.push(next_pt.clone()),
+                                Some(ref r) => parts.push(format!("{next_name} — {r}")),
+                                None => parts.push(next_name.to_string()),
                             }
                         }
                         send_os_notification(&title, &parts.join(" · "));
@@ -754,7 +810,8 @@ fn spawn_clipboard_watcher(
             }
 
             if mode == CaptureMode::Evaluate {
-                let stash_item = match parsed {
+                let en_names = core.ai_config.read().await.english_game_names;
+                let mut stash_item = match parsed {
                     ParsedClipboardEntry::Equipment(eq) => CapturedStashItem::from_equipped(
                         format!("eq-{:08x}", rand::random::<u32>()),
                         &eq,
@@ -780,6 +837,9 @@ fn spawn_clipboard_watcher(
                     },
                     ParsedClipboardEntry::Other(other) => other,
                 };
+                if en_names {
+                    canonicalize_stash_item_to_english(&mut stash_item);
+                }
 
                 let item_name = stash_item.name.clone();
                 let _ = app.emit(
@@ -811,32 +871,51 @@ fn spawn_clipboard_watcher(
             }
 
             // Update Equipment Mode: capture Equipment (incl. multi-Charms & Jewels) + Gems cleanly
+            let en_names = core.ai_config.read().await.english_game_names;
+            let active_ws = *core.active_weapon_set.read().await;
             match parsed {
-                ParsedClipboardEntry::Equipment(item) => {
+                ParsedClipboardEntry::Equipment(mut item) => {
+                    if en_names {
+                        canonicalize_equipped_item_to_english(&mut item);
+                    }
                     let item_name = item.name.clone();
                     let slot_key = {
                         let mut snap = core.snapshot.write().await;
-                        CoreState::place_equipped_item(&mut snap, item, None)
+                        CoreState::place_equipped_item_with_set(&mut snap, item, None, active_ws)
                     };
 
                     let _ = core.persist_and_emit_snapshot().await;
                     let _ = core.refresh_stash_alerts().await;
                     let _ = app.emit(
                         "exiletome://clipboard-captured",
-                        serde_json::json!({ "slot": slot_key, "name": item_name }),
+                        serde_json::json!({
+                            "slot": slot_key,
+                            "name": item_name,
+                            "weapon_set": active_ws,
+                        }),
                     );
                 }
-                ParsedClipboardEntry::Gem(gem) => {
-                    let gem_name = gem.name.clone();
-                    {
-                        let mut snap = core.snapshot.write().await;
-                        CoreState::upsert_captured_gem(&mut snap, gem);
+                ParsedClipboardEntry::Gem(mut gem) => {
+                    if en_names {
+                        canonicalize_gem_to_english(&mut gem);
                     }
+                    let gem_name = gem.name.clone();
+                    let link_slot = {
+                        let mut snap = core.snapshot.write().await;
+                        let mut active_skill = core.active_skill_group.write().await;
+                        CoreState::upsert_skill_gem_with_linking(
+                            &mut snap,
+                            gem,
+                            &mut active_skill,
+                            None,
+                        )
+                    };
                     let _ = core.persist_and_emit_snapshot().await;
                     let _ = core.refresh_stash_alerts().await;
+                    core.emit_status_updated().await;
                     let _ = app.emit(
                         "exiletome://clipboard-captured",
-                        serde_json::json!({ "slot": "Gem", "name": gem_name }),
+                        serde_json::json!({ "slot": link_slot, "name": gem_name }),
                     );
                 }
                 ParsedClipboardEntry::Other(other) => {
@@ -1221,12 +1300,14 @@ pub fn run() {
             get_ai_status,
             set_clipboard_watcher,
             set_capture_mode,
+            set_active_weapon_set,
             open_overlay_window,
             close_overlay_window,
             open_second_screen_window,
             close_second_screen_window,
             scan_screen_now,
             scan_stash_tab_now,
+            scan_skills_screen_now,
             sync_client_log_now,
             copy_text_to_clipboard,
         ])

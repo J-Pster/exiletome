@@ -1,3 +1,4 @@
+use crate::english_names::{display_name_for_english, translate_item_class_to_en};
 use crate::ledger::{summarize_gear_stats, CharacterLedger, DropVerdict, EvaluatedDrop};
 use crate::models::{CapturedStashItem, EquippedItem, GearSlot, LiveCharacterSnapshot};
 use crate::store::{load_json_or_default, save_json_atomic};
@@ -18,6 +19,10 @@ pub struct CachedEvalRecord {
     pub comparison: Vec<String>,
     pub reasoning: String,
     pub equipped_item_name: Option<String>,
+    #[serde(default)]
+    pub resolved_name: Option<String>,
+    #[serde(default)]
+    pub resolved_base_type: Option<String>,
     pub evaluated_by: String,
     pub cached_at: DateTime<Utc>,
     pub last_used_at: DateTime<Utc>,
@@ -64,9 +69,27 @@ impl EvalLruCache {
         rec.hits = rec.hits.saturating_add(1);
         self.total_hits = self.total_hits.saturating_add(1);
 
+        let mut resolved_item = item.clone();
+        if let Some(name) = rec
+            .resolved_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            resolved_item.name = name.to_string();
+        }
+        if let Some(base_type) = rec
+            .resolved_base_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            resolved_item.base_type = base_type.to_string();
+        }
+
         let eval = EvaluatedDrop {
             id: format!("eval-{:08x}", rand::random::<u32>()),
-            item: item.clone(),
+            item: resolved_item,
             verdict: rec.verdict.clone(),
             score: rec.score,
             headline: rec.headline.clone(),
@@ -92,6 +115,12 @@ impl EvalLruCache {
     pub fn put(&mut self, fingerprint: String, eval: &EvaluatedDrop) {
         self.entries.retain(|e| e.fingerprint != fingerprint);
         let now = Utc::now();
+        let resolved_name = Some(eval.item.name.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let resolved_base_type = Some(eval.item.base_type.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         self.entries.insert(
             0,
             CachedEvalRecord {
@@ -102,6 +131,8 @@ impl EvalLruCache {
                 comparison: eval.comparison.clone(),
                 reasoning: eval.reasoning.clone(),
                 equipped_item_name: eval.equipped_item_name.clone(),
+                resolved_name,
+                resolved_base_type,
                 evaluated_by: eval.evaluated_by.clone(),
                 cached_at: now,
                 last_used_at: now,
@@ -163,11 +194,16 @@ struct CanonicalItemView<'a> {
 }
 
 fn canonical_item_tuple(v: CanonicalItemView<'_>) -> serde_json::Value {
+    let norm_class = translate_item_class_to_en(v.item_class).to_lowercase();
+    let norm_name = display_name_for_english(v.name, true).trim().to_lowercase();
+    let norm_base = display_name_for_english(v.base_type, true)
+        .trim()
+        .to_lowercase();
     serde_json::json!({
-        "c": v.item_class.trim().to_lowercase(),
+        "c": norm_class,
         "r": format!("{:?}", v.rarity),
-        "n": v.name.trim().to_lowercase(),
-        "b": v.base_type.trim().to_lowercase(),
+        "n": norm_name,
+        "b": norm_base,
         "il": v.item_level,
         "q": v.quality,
         "sk": v.sockets.map(|s| s.trim().to_lowercase()),
@@ -264,13 +300,14 @@ fn slot_equipped_context_json(
 }
 
 /// Computes a stable SHA-256 cache fingerprint for `(candidate item, current slot baseline,
-/// character build rubric, response language)`. Automatically invalidates when you equip
-/// a new item in that slot or change your build strategy!
+/// character build rubric, response language, english game names flag)`. Automatically invalidates
+/// when you equip a new item in that slot or change your build strategy!
 pub fn compute_eval_fingerprint(
     candidate: &CapturedStashItem,
     snapshot: &LiveCharacterSnapshot,
     ledger: &CharacterLedger,
     response_language: &str,
+    english_game_names: bool,
 ) -> String {
     let cand_json = canonical_stash(candidate);
     let slot_json = slot_equipped_context_json(&candidate.slot, snapshot);
@@ -288,8 +325,31 @@ pub fn compute_eval_fingerprint(
         .collect();
     gems.sort();
 
+    let mut skill_groups: Vec<(String, String, Option<u32>, Vec<String>)> = snapshot
+        .skill_groups
+        .iter()
+        .filter(|g| g.enabled)
+        .map(|g| {
+            let mut supports: Vec<String> = g
+                .supports
+                .iter()
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            supports.sort();
+            (
+                g.active_gem.trim().to_lowercase(),
+                g.slot.trim().to_lowercase(),
+                g.level,
+                supports,
+            )
+        })
+        .collect();
+    skill_groups.sort();
+
     let rubric_json = serde_json::json!({
         "lang": response_language,
+        "en_names": english_game_names,
         "char": snapshot.character.character_name,
         "asc": snapshot.character.class_or_ascendancy,
         "arch": ledger.archetype,
@@ -306,6 +366,7 @@ pub fn compute_eval_fingerprint(
         },
         "charm_cap": snapshot.charm_slot_capacity(),
         "gems": gems,
+        "skill_groups": skill_groups,
     });
 
     let mut hasher = Sha256::new();

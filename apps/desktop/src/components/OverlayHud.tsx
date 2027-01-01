@@ -29,6 +29,7 @@ import {
   readStoredLang,
   writeOverlayOpacity,
 } from '../utils/stats';
+import { displayItemTitles, displayPassiveName } from '../utils/englishNames';
 import { BrandCrest, ElementIcon, PassiveNodeIcon, VerdictIcon } from './RpgIcons';
 
 function verdictTone(v: DropVerdict): string {
@@ -163,7 +164,18 @@ export function OverlayHud() {
     () => computeGearVitals(snapshot?.equipped_items ?? {}, snapshot?.socketed_jewels),
     [snapshot?.equipped_items, snapshot?.socketed_jewels],
   );
-  const nextPassive = ledger?.passive_roadmap.find((p) => !p.completed) ?? null;
+  const englishNames = status?.english_game_names !== false;
+  const nextPassive =
+    ledger?.passive_roadmap.find((p) => !p.completed && p.kind !== 'ascendancy') ??
+    ledger?.passive_roadmap.find((p) => !p.completed) ??
+    null;
+  const nextPassiveDisplay = nextPassive
+    ? (() => {
+        const base = displayPassiveName(nextPassive, lang, englishNames);
+        const steps = nextPassive.path_steps ?? [];
+        return steps.length > 1 ? `${steps[0]} → ${base}` : base;
+      })()
+    : t.overlay.noPassive;
   const latestDrop: EvaluatedDrop | null = ledger?.triage_items[0] ?? null;
   const pendingCount = status?.pending_triage?.length ?? 0;
   const ctrlCOn = Boolean(status?.clipboard_watcher_enabled);
@@ -335,13 +347,7 @@ export function OverlayHud() {
             <span className="ov-passive-kicker">
               {levelAlert ? t.overlay.levelUp : t.overlay.nextPassive}
             </span>
-            <span className="ov-passive-name">
-              {nextPassive
-                ? lang === 'pt-BR'
-                  ? nextPassive.name_pt || nextPassive.name_en
-                  : nextPassive.name_en || nextPassive.name_pt
-                : t.overlay.noPassive}
-            </span>
+            <span className="ov-passive-name">{nextPassiveDisplay}</span>
           </div>
           {nextPassive?.hop_cost != null ? (
             <span className="rpg-chip chip-gold">
@@ -459,7 +465,7 @@ export function OverlayHud() {
               </div>
 
               <div className={`ov-item-name rar-${latestDrop.item.rarity.toLowerCase()}`}>
-                {latestDrop.item.name}
+                {displayItemTitles(latestDrop.item, englishNames).title}
               </div>
 
               {latestDrop.comparison.length > 0 && (

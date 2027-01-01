@@ -44,9 +44,12 @@ pub struct PassiveRecommendation {
     /// Shortest graph distance in passive points from the player's current tree.
     #[serde(default)]
     pub hop_cost: Option<u32>,
-    /// Intermediate node names along the shortest path in the PoE 2 tree.
+    /// Intermediate node names along the shortest path in the PoE 2 tree (index 0 = exact 1-hop click next).
     #[serde(default)]
     pub path_steps: Vec<String>,
+    /// Intermediate node IDs along the shortest path in the PoE 2 tree (index 0 = exact 1-hop click next).
+    #[serde(default)]
+    pub path_ids: Vec<String>,
     /// Canonical in-game stat lines for this node from the official PoE 2 skill tree.
     #[serde(default)]
     pub stats: Vec<String>,
@@ -592,12 +595,14 @@ pub fn reconcile_ledger_and_stash(
     ledger: &mut CharacterLedger,
     snapshot: &LiveCharacterSnapshot,
     lang: &str,
+    english_game_names: bool,
     prev_level: Option<u32>,
 ) -> (usize, Vec<String>) {
     let mut changes = reconcile_ledger_with_snapshot(ledger, snapshot);
     let prev_alerts = ledger.smart_stash.alerts.clone();
     let prev_jump = ledger.smart_stash.last_level_jump;
-    let unlocked = reconcile_stash_with_snapshot(ledger, snapshot, lang, prev_level);
+    let unlocked =
+        reconcile_stash_with_snapshot(ledger, snapshot, lang, english_game_names, prev_level);
     if ledger.smart_stash.alerts != prev_alerts || ledger.smart_stash.last_level_jump != prev_jump {
         changes += 1;
     }
@@ -643,7 +648,14 @@ pub fn summarize_gear_stats(snapshot: &LiveCharacterSnapshot) -> GearStatsSummar
         "Ring2",
         "Belt",
     ];
+    let w1_locks_offhand = snapshot
+        .equipped_items
+        .get("Weapon1")
+        .is_some_and(crate::models::EquippedItem::locks_offhand);
     for s in core_slots {
+        if s == "Offhand1" && w1_locks_offhand {
+            continue;
+        }
         if !snapshot.equipped_items.contains_key(s) {
             sum.empty_core_slots.push(s.to_string());
         }
@@ -737,15 +749,31 @@ pub fn build_compact_triage_rubric_json(
     ledger: &CharacterLedger,
 ) -> serde_json::Value {
     let gear_stats = summarize_gear_stats(snapshot);
-    let active_gems: Vec<String> = snapshot
-        .captured_gems
+    let mut active_gems: Vec<String> = snapshot
+        .skill_groups
         .iter()
+        .filter(|g| g.enabled)
         .take(10)
-        .map(|g| match g.level {
-            Some(lvl) => format!("{} (Lv.{})", g.name, lvl),
-            None => g.name.clone(),
+        .map(|g| {
+            let lvl = g.level.map(|l| format!(" Lv.{l}")).unwrap_or_default();
+            if g.supports.is_empty() {
+                format!("{}{lvl}", g.active_gem)
+            } else {
+                format!("{}{lvl} [{}]", g.active_gem, g.supports.join(" + "))
+            }
         })
         .collect();
+    if active_gems.is_empty() {
+        active_gems = snapshot
+            .captured_gems
+            .iter()
+            .take(10)
+            .map(|g| match g.level {
+                Some(lvl) => format!("{} (Lv.{})", g.name, lvl),
+                None => g.name.clone(),
+            })
+            .collect();
+    }
     let slot_targets: Vec<serde_json::Value> = ledger
         .slot_priorities
         .iter()
@@ -803,7 +831,12 @@ pub fn build_ai_context_json_with_tree(
     tree: &crate::skilltree::SkillTreeGraph,
 ) -> serde_json::Value {
     let gear_stats = summarize_gear_stats(snapshot);
-    let frontier = tree.compute_frontier(snapshot, &ledger.planned_passive_ids, 8, 8);
+    let frontier = tree.compute_frontier(
+        snapshot,
+        &ledger.planned_passive_ids,
+        crate::skilltree::MAX_NEXT_MAIN_HOPS,
+        crate::skilltree::MAX_NEXT_ASC_HOPS,
+    );
 
     let ascendancy_nodes: Vec<serde_json::Value> = frontier
         .allocated_enriched
@@ -837,10 +870,24 @@ pub fn build_ai_context_json_with_tree(
         })
         .collect();
 
+    let immediate_1_hop: Vec<serde_json::Value> = frontier
+        .adjacent_1_hop_main
+        .iter()
+        .take(20)
+        .map(|r| {
+            serde_json::json!({
+                "node_id": r.node_id,
+                "kind": r.kind,
+                "name_en": r.name_en,
+                "hop_cost": 1,
+                "stats": r.stats,
+            })
+        })
+        .collect();
     let reachable_asc: Vec<serde_json::Value> = frontier
         .reachable_ascendancy
         .iter()
-        .take(10)
+        .take(8)
         .map(|r| {
             serde_json::json!({
                 "node_id": r.node_id,
@@ -854,13 +901,14 @@ pub fn build_ai_context_json_with_tree(
     let reachable_main: Vec<serde_json::Value> = frontier
         .reachable_main
         .iter()
-        .take(36)
+        .take(28)
         .map(|r| {
             serde_json::json!({
                 "node_id": r.node_id,
                 "kind": r.kind,
                 "name_en": r.name_en,
                 "hop_cost": r.hop_cost,
+                "next_1_hop_step": r.path_names.first(),
                 "path": r.path_names,
                 "stats": r.stats,
             })
@@ -885,6 +933,21 @@ pub fn build_ai_context_json_with_tree(
                     "runes": it.runes_and_enchants,
                 }),
             )
+        })
+        .collect();
+
+    let skill_groups_compact: Vec<serde_json::Value> = snapshot
+        .skill_groups
+        .iter()
+        .map(|g| {
+            serde_json::json!({
+                "active_gem": g.active_gem,
+                "level": g.level,
+                "quality": g.quality,
+                "slot": g.slot,
+                "enabled": g.enabled,
+                "supports": g.supports,
+            })
         })
         .collect();
 
@@ -926,15 +989,20 @@ pub fn build_ai_context_json_with_tree(
         "gear_summary": gear_stats,
         "passive_graph": {
             "allocated_total": frontier.allocated_total,
+            "main_allocated_count": frontier.main_allocated_count,
+            "ascendancy_allocated_count": frontier.ascendancy_allocated_count,
+            "estimated_unspent_main_points": frontier.estimated_unspent_points,
             "matched_in_official_tree": frontier.matched_in_graph,
             "unseen_path_unlocked": frontier.unseen_path_unlocked,
             "planned_passive_ids": ledger.planned_passive_ids,
             "allocated_ascendancy": ascendancy_nodes,
             "allocated_notables_and_jewels": allocated_notables,
+            "immediate_1_hop_connected_nodes": immediate_1_hop,
             "reachable_unallocated_ascendancy": reachable_asc,
             "reachable_unallocated_main": reachable_main,
         },
         "equipped_items": equipped_compact,
+        "equipped_skill_links": skill_groups_compact,
         "captured_gems": gems_compact,
         "smart_stash": build_smart_stash_ai_summary(ledger),
         "ledger": {

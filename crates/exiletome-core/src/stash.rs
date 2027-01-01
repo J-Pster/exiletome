@@ -1,4 +1,7 @@
 use crate::clipboard::ParsedClipboardEntry;
+use crate::english_names::{
+    canonicalize_equipped_item_to_english, canonicalize_gem_to_english, display_name_for_english,
+};
 use crate::ledger::{summarize_gear_stats, CharacterLedger, DropVerdict, EvaluatedDrop};
 use crate::models::{
     CapturedStashItem, DataSource, EquippedItem, GearSlot, ItemRarity, LiveCharacterSnapshot,
@@ -1106,12 +1109,16 @@ pub fn classify_clipboard_entry_to_stash(
     entry: ParsedClipboardEntry,
     stash_tag: Option<String>,
     lang: &str,
+    english_game_names: bool,
 ) -> StashCaptureOutcome {
     let tag = sanitize_stash_tag(stash_tag.as_deref());
     let now = Utc::now();
 
     match entry {
-        ParsedClipboardEntry::Equipment(eq) => {
+        ParsedClipboardEntry::Equipment(mut eq) => {
+            if english_game_names {
+                canonicalize_equipped_item_to_english(&mut eq);
+            }
             let req_lvl = parse_required_level(&eq.requirements, eq.raw_text.as_deref());
             let id = format!("stash-gear-{:08x}", rand::random::<u32>());
             let stash_item = CapturedStashItem::from_equipped(id.clone(), &eq);
@@ -1149,7 +1156,10 @@ pub fn classify_clipboard_entry_to_stash(
             };
             StashCaptureOutcome::HeldGear(Box::new(drop))
         }
-        ParsedClipboardEntry::Gem(gem) => {
+        ParsedClipboardEntry::Gem(mut gem) => {
+            if english_game_names {
+                canonicalize_gem_to_english(&mut gem);
+            }
             let (qty, saw_stack) = parse_stack_size(gem.raw_text.as_deref());
             let uncut_match = lookup_canonical_uncut_gem(&gem.name)
                 .or_else(|| lookup_canonical_uncut_gem(&gem.item_class))
@@ -1206,11 +1216,16 @@ pub fn classify_clipboard_entry_to_stash(
             };
 
             let id = make_stack_item_id(StashDrawer::Gems, &canonical_en, gem.level);
+            let stored_name = if english_game_names && !canonical_en.is_empty() {
+                canonical_en.clone()
+            } else {
+                gem.name
+            };
             StashCaptureOutcome::Stack(
                 StashStackItem {
                     id,
                     drawer: StashDrawer::Gems,
-                    name: gem.name,
+                    name: stored_name,
                     canonical_en,
                     kind,
                     quantity: qty,
@@ -1248,11 +1263,16 @@ pub fn classify_clipboard_entry_to_stash(
                 } else {
                     UpsertQuantityMode::Add
                 };
+                let stored_name = if english_game_names {
+                    rune.canonical_en.clone()
+                } else {
+                    other.name
+                };
                 return StashCaptureOutcome::Stack(
                     StashStackItem {
                         id,
                         drawer: StashDrawer::Socketables,
-                        name: other.name,
+                        name: stored_name,
                         canonical_en: rune.canonical_en,
                         kind: rune.kind.to_string(),
                         quantity: qty,
@@ -1348,12 +1368,17 @@ pub fn classify_clipboard_entry_to_stash(
             } else {
                 UpsertQuantityMode::Add
             };
+            let stored_name = if english_game_names && !canonical_en.is_empty() {
+                canonical_en.clone()
+            } else {
+                other.name
+            };
 
             StashCaptureOutcome::Stack(
                 StashStackItem {
                     id,
                     drawer: StashDrawer::Currency,
-                    name: other.name,
+                    name: stored_name,
                     canonical_en,
                     kind,
                     quantity: qty,
@@ -1584,6 +1609,7 @@ pub fn reconcile_stash_with_snapshot(
     ledger: &mut CharacterLedger,
     snapshot: &LiveCharacterSnapshot,
     lang: &str,
+    english_game_names: bool,
     prev_level: Option<u32>,
 ) -> Vec<String> {
     let is_en = lang == "en";
@@ -1640,17 +1666,19 @@ pub fn reconcile_stash_with_snapshot(
                 && !matches!(held.item.rarity, ItemRarity::Currency | ItemRarity::Gem));
         let action_kind = if can_equip { "equip_held" } else { "open_gear" };
 
+        let held_display_name = display_name_for_english(&held.item.name, english_game_names);
+
         if just_unlocked {
             let slot_label = held.item.slot.as_key();
             let unlock_lvl = req.unwrap_or_else(|| char_level.unwrap_or(0));
-            unlocked_now_titles.push(format!("{} ({slot_label})", held.item.name));
+            unlocked_now_titles.push(format!("{held_display_name} ({slot_label})"));
             alerts.push(StashActionableAlert {
                 id: format!("unlock-{}", held.id),
                 kind: StashAlertKind::LevelUnlocked,
                 title: if is_en {
-                    format!("Unlocked at Lv. {unlock_lvl}: {}", held.item.name)
+                    format!("Unlocked at Lv. {unlock_lvl}: {held_display_name}")
                 } else {
-                    format!("Destravou no Nv. {unlock_lvl}: {}", held.item.name)
+                    format!("Destravou no Nv. {unlock_lvl}: {held_display_name}")
                 },
                 detail: if is_upgrade {
                     if is_en {
@@ -1677,9 +1705,9 @@ pub fn reconcile_stash_with_snapshot(
                 id: format!("ready-{}", held.id),
                 kind: StashAlertKind::ReadyUpgrade,
                 title: if is_en {
-                    format!("Ready Upgrade in Stash: {}", held.item.name)
+                    format!("Ready Upgrade in Stash: {held_display_name}")
                 } else {
-                    format!("Upgrade pronto no Baú: {}", held.item.name)
+                    format!("Upgrade pronto no Baú: {held_display_name}")
                 },
                 detail: if is_en {
                     format!("Score {} for {slot_label} — {}", held.score, held.headline)
@@ -1774,15 +1802,21 @@ pub fn reconcile_stash_with_snapshot(
                 *remaining -= 1;
                 let slot_key = *slot_key;
                 let gear_name = *gear_name;
+                let gear_display = display_name_for_english(gear_name, english_game_names);
+                let rune_display = if english_game_names && !rune_item.canonical_en.is_empty() {
+                    rune_item.canonical_en.as_str()
+                } else {
+                    rune_item.name.as_str()
+                };
                 used_slots.insert(slot_key);
                 let after_val = cur_val + spec.res_bonus;
                 alerts.push(StashActionableAlert {
                     id: format!("socket-{slot_key}-{}", rune_item.id),
                     kind: StashAlertKind::EmptySocketRune,
                     title: if is_en {
-                        format!("Empty socket in {gear_name} — socket 1× {}", rune_item.name)
+                        format!("Empty socket in {gear_display} — socket 1× {rune_display}")
                     } else {
-                        format!("Socket vazio em {gear_name} — encaixe 1× {}", rune_item.name)
+                        format!("Socket vazio em {gear_display} — encaixe 1× {rune_display}")
                     },
                     detail: if is_en {
                         format!(
@@ -1805,13 +1839,23 @@ pub fn reconcile_stash_with_snapshot(
     }
 
     // 4. Uncut Skill / Spirit Gem upgrade ready in Stash
-    let max_active_gem_lvl = snapshot
-        .captured_gems
-        .iter()
-        .filter(|g| g.kind == "active")
-        .filter_map(|g| g.level)
-        .max()
-        .unwrap_or(0);
+    let max_active_gem_lvl = if !snapshot.skill_groups.is_empty() {
+        snapshot
+            .skill_groups
+            .iter()
+            .filter(|g| g.enabled && !g.slot.eq_ignore_ascii_case("spirit"))
+            .filter_map(|g| g.level)
+            .max()
+            .unwrap_or(0)
+    } else {
+        snapshot
+            .captured_gems
+            .iter()
+            .filter(|g| g.kind == "active")
+            .filter_map(|g| g.level)
+            .max()
+            .unwrap_or(0)
+    };
 
     if let Some(best_uncut) = ledger
         .smart_stash
@@ -1830,9 +1874,20 @@ pub fn reconcile_stash_with_snapshot(
             id: format!("uncut-{}", best_uncut.id),
             kind: StashAlertKind::UncutGemReady,
             title: if is_en {
-                format!("Uncut Skill Gem Lv. {g_lvl} ready in Stash ({}×)", best_uncut.quantity)
+                format!(
+                    "Uncut Skill Gem Lv. {g_lvl} ready in Stash ({}×)",
+                    best_uncut.quantity
+                )
+            } else if english_game_names {
+                format!(
+                    "Uncut Skill Gem Nv. {g_lvl} no Baú ({}×)",
+                    best_uncut.quantity
+                )
             } else {
-                format!("Gema de Habilidade Bruta Nv. {g_lvl} no Baú ({}×)", best_uncut.quantity)
+                format!(
+                    "Gema de Habilidade Bruta Nv. {g_lvl} no Baú ({}×)",
+                    best_uncut.quantity
+                )
             },
             detail: if max_active_gem_lvl > 0 {
                 if is_en {

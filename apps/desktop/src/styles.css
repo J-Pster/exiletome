@@ -926,16 +926,26 @@ textarea:focus-visible {
 
 .altar-slot-name {
   width: 100%;
+  min-width: 0;
   text-align: center;
   font-size: 11px;
   font-weight: 600;
   line-height: 1.22;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  overflow: hidden;
+  color: var(--text-primary);
+}
+
+.altar-slot-name > span:first-child {
   display: -webkit-box;
+  width: 100%;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   word-break: break-word;
-  color: var(--text-primary);
 }
 
 .altar-slot.rar-rare .altar-slot-name,
@@ -4023,6 +4033,385 @@ textarea:focus-visible {
   border-color: var(--magic-ring);
 }
 
+/* ==================== v0.7.0 2H Mirror, Capture Flash, Skills & Links, Connected Passives & Chat ==================== */
+.altar-slot-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.altar-hand-pill {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-control);
+  background: var(--surface-deep);
+  color: var(--text-muted);
+}
+
+.altar-hand-pill.is-2h {
+  border-color: var(--border-brass-strong);
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+
+.altar-hand-pill.is-1h {
+  border-color: var(--border);
+  color: var(--text-muted);
+}
+
+.altar-slot-base {
+  display: block;
+  width: 100%;
+  text-align: center;
+  font-size: 9.5px;
+  line-height: 1.15;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.altar-slot.is-twohand-mirror {
+  opacity: 0.48;
+  border-style: dashed;
+  border-color: var(--border-brass);
+  background: var(--surface-deep);
+  color: var(--text-muted);
+  filter: saturate(0.45);
+}
+
+.altar-slot.is-twohand-mirror:hover {
+  opacity: 0.74;
+  border-color: var(--border-brass-strong);
+}
+
+.altar-saved-pip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: var(--r-sm);
+  background: var(--ok);
+  color: var(--bg);
+  flex-shrink: 0;
+}
+
+@keyframes capture-flash {
+  0% {
+    box-shadow: 0 0 0 2px var(--ok), 0 0 18px var(--ok-ring);
+    border-color: var(--ok);
+    background: linear-gradient(var(--ok-tint), var(--ok-tint)), var(--surface-elevated);
+  }
+  45% {
+    box-shadow: 0 0 0 3px var(--ok-ring), 0 0 14px var(--ok-ring);
+    border-color: var(--ok);
+    background: linear-gradient(var(--ok-tint), var(--ok-tint)), var(--surface-elevated);
+  }
+  100% {
+    box-shadow: 0 0 0 1px var(--ok-ring);
+    border-color: var(--ok);
+  }
+}
+
+.altar-slot.is-just-captured,
+.jewel-chip.is-just-captured,
+.skill-group-card.is-just-captured {
+  border-color: var(--ok);
+  background: linear-gradient(var(--ok-tint), var(--ok-tint)), var(--surface-elevated);
+  animation: capture-flash 900ms var(--ease-out) 2 alternate;
+}
+
+.altar-slot.is-twohand-mirror.is-just-captured {
+  opacity: 0.78;
+}
+
+.update-gear-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.update-gear-last-saved {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
+  background: var(--ok-tint);
+  border: 1px solid var(--ok-ring);
+  color: var(--ok);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Skills & Linked Support Gems Drawer */
+.skills-drawer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.skills-drawer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.skills-hint-line {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.skill-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.skill-group-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 140ms var(--ease-out), background 140ms var(--ease-out);
+}
+
+.skill-group-card:hover {
+  border-color: var(--border-brass);
+  background: var(--surface-hover);
+}
+
+.skill-group-card.is-target {
+  border-color: var(--accent);
+  box-shadow: inset 2px 0 0 0 var(--accent);
+}
+
+.skill-group-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.skill-group-title-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.skill-group-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.skill-group-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.skill-lvl-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.skill-lvl-val {
+  min-width: 34px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.skill-supports-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.support-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--magic-ring);
+  background: var(--magic-tint);
+  color: var(--magic);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.support-chip-rm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--magic);
+  opacity: 0.75;
+  cursor: pointer;
+  padding: 0;
+}
+
+.support-chip-rm:hover {
+  opacity: 1;
+  color: var(--danger);
+}
+
+.support-empty-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.skills-sub-kicker {
+  margin-top: 8px;
+}
+
+/* Connected Passives 1-Hop Path & Direct Strip */
+.ribbon-node.is-direct-1pt {
+  border-color: var(--ok-ring);
+}
+
+.ribbon-node-path {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.35;
+  padding: 3px 6px;
+  border-radius: var(--r-sm);
+  background: var(--surface-deep);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ribbon-path-kicker {
+  color: var(--accent);
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+}
+
+.ribbon-path-step {
+  color: var(--text-primary);
+}
+
+.adjacent-1hop-strip {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-primary);
+  overflow-x: auto;
+}
+
+.adjacent-1hop-kicker {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ok);
+  flex-shrink: 0;
+}
+
+.adjacent-1hop-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+.adjacent-1hop-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-control);
+  background: var(--surface-elevated);
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.adjacent-1hop-chip.is-major {
+  border-color: var(--ok-ring);
+  background: var(--ok-tint);
+  color: var(--ok);
+  font-weight: 600;
+}
+
+/* Strategist Chat Sender Headers & Pending State */
+.chat-msg-sender {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.chat-msg.is-user .chat-msg-sender {
+  color: var(--accent);
+}
+
+.chat-msg.is-user {
+  background: linear-gradient(var(--accent-tint), var(--accent-tint)), var(--surface-elevated);
+  border-color: var(--border-brass-strong);
+}
+
+.chat-msg.is-pending {
+  border-style: dashed;
+  opacity: 0.92;
+}
+
 /* ==================== Responsive Adaptation ==================== */
 @media (max-width: 960px) {
   .grimoire-split,
@@ -4041,11 +4430,15 @@ textarea:focus-visible {
 /* ==================== Graceful prefers-reduced-motion ==================== */
 @media (prefers-reduced-motion: reduce) {
   .rpg-modal,
-  .spin-icon {
+  .spin-icon,
+  .altar-slot.is-just-captured,
+  .jewel-chip.is-just-captured,
+  .skill-group-card.is-just-captured {
     animation: none;
   }
   .btn-rpg,
-  .altar-slot {
+  .altar-slot,
+  .skill-group-card {
     transition: none;
   }
 }

@@ -503,14 +503,19 @@ export default class ExileTomeOverlayExtension extends Extension {
         const res = this._computeRes(snap);
         const charName = snap?.character?.character_name || 'ExileTome';
         const lvl = snap?.character?.level != null ? `${snap.character.level}` : '';
-        const nextPassive = (ledger?.passive_roadmap ?? []).find(p => !p.completed) ?? null;
+        const enNames = status?.english_game_names !== false;
+        const nextPassive =
+            (ledger?.passive_roadmap ?? []).find(p => !p.completed && p.kind !== 'ascendancy') ??
+            (ledger?.passive_roadmap ?? []).find(p => !p.completed) ??
+            null;
         const pending = status?.pending_triage ?? [];
         const drop = (ledger?.triage_items ?? [])[0] ?? null;
         const topAlert = (ledger?.smart_stash?.alerts ?? [])[0] ?? null;
 
+        const nextStep0 = nextPassive?.path_steps?.[0] ?? null;
         const hash = JSON.stringify({
-            charName, lvl, res,
-            np: nextPassive?.id, nh: nextPassive?.hop_cost,
+            charName, lvl, res, enNames,
+            np: nextPassive?.id, nh: nextPassive?.hop_cost, ns0: nextStep0,
             pend: pending.map(p => p.id),
             dropId: drop?.id, dropCache: drop?.from_cache,
             alertId: topAlert?.id, alertTitle: topAlert?.title,
@@ -527,7 +532,11 @@ export default class ExileTomeOverlayExtension extends Extension {
         this._chaosLbl.set_text(`C:${res.chaos}%`);
 
         if (nextPassive) {
-            this._passiveName.set_text(nextPassive.name_pt || nextPassive.name_en);
+            const pBase = enNames
+                ? (nextPassive.name_en || nextPassive.name_pt)
+                : (nextPassive.name_pt || nextPassive.name_en);
+            const steps = nextPassive.path_steps ?? [];
+            this._passiveName.set_text(steps.length > 1 ? `${steps[0]} → ${pBase}` : pBase);
             const hopLabel = nextPassive.hop_cost != null
                 ? `${nextPassive.hop_cost} pts`
                 : (nextPassive.kind === 'ascendancy' ? 'ASC' : '');

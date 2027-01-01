@@ -18,6 +18,7 @@ import {
   removeSocketedJewel,
   scanScreenNow,
   scanStashImageBase64,
+  setActiveWeaponSet,
   setCaptureMode,
   subscribeLiveEvents,
   updateAiConfig,
@@ -37,6 +38,7 @@ import {
   readStoredLang,
   writeStoredLang,
 } from '../utils/stats';
+import { displayGameName, displayPassiveName } from '../utils/englishNames';
 import { ItemLens } from './ItemLens';
 import { PasteModal } from './Modals';
 import { PaperdollAltar } from './PaperdollAltar';
@@ -68,12 +70,31 @@ export function SecondScreenHud() {
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteSlot, setPasteSlot] = useState<string | undefined>(undefined);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [justCapturedSlots, setJustCapturedSlots] = useState<Record<string, number>>({});
 
   const statusSeqRef = useRef(0);
   const snapSeqRef = useRef(0);
   const ledgerSeqRef = useRef(0);
   const aiStatusSeqRef = useRef(0);
   const errorTimerRef = useRef<number | null>(null);
+  const flashTimersRef = useRef<Record<string, number>>({});
+
+  const triggerSlotFlash = useCallback((slotKey: string) => {
+    const now = Date.now();
+    setJustCapturedSlots((prev) => ({ ...prev, [slotKey]: now }));
+    if (flashTimersRef.current[slotKey]) {
+      window.clearTimeout(flashTimersRef.current[slotKey]);
+    }
+    flashTimersRef.current[slotKey] = window.setTimeout(() => {
+      setJustCapturedSlots((prev) => {
+        if (!(slotKey in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[slotKey];
+        return copy;
+      });
+      delete flashTimersRef.current[slotKey];
+    }, 2400);
+  }, []);
 
   const t = COPY[lang];
 
@@ -93,7 +114,12 @@ export function SecondScreenHud() {
 
     void fetchStatus()
       .then((st) => {
-        if (!cancelled && statusSeqRef.current === sSeq) setStatus(st);
+        if (!cancelled && statusSeqRef.current === sSeq) {
+          setStatus(st);
+          if (st.active_weapon_set === 1 || st.active_weapon_set === 2) {
+            setWeaponSet(st.active_weapon_set);
+          }
+        }
       })
       .catch((err) => {
         if (!cancelled) showError(err instanceof Error ? err.message : String(err));
@@ -123,6 +149,15 @@ export function SecondScreenHud() {
         if (cancelled) return;
         statusSeqRef.current += 1;
         setStatus(st);
+        if (st.active_weapon_set === 1 || st.active_weapon_set === 2) {
+          setWeaponSet(st.active_weapon_set);
+        }
+      },
+      onClipboardCaptured: (info) => {
+        if (cancelled) return;
+        if (info.slot !== 'Stash') {
+          triggerSlotFlash(info.slot);
+        }
       },
       onLedger: (led) => {
         if (cancelled) return;
@@ -155,10 +190,14 @@ export function SecondScreenHud() {
     return () => {
       cancelled = true;
       if (errorTimerRef.current) window.clearTimeout(errorTimerRef.current);
+      for (const timer of Object.values(flashTimersRef.current)) {
+        window.clearTimeout(timer);
+      }
+      flashTimersRef.current = {};
       window.removeEventListener('storage', onStorage);
       unsub();
     };
-  }, [showError]);
+  }, [showError, triggerSlotFlash]);
 
   useEffect(() => {
     if (!inspectedSlot && !inspectedJewelSocket) return;
@@ -192,7 +231,9 @@ export function SecondScreenHud() {
     [snapshot?.allocated_passives],
   );
   const char = snapshot?.character;
+  const englishNames = status?.english_game_names !== false;
   const roadmap = (ledger?.passive_roadmap ?? []).filter((r) => !r.completed);
+  const skillGroups = snapshot?.skill_groups ?? [];
   const gems = snapshot?.captured_gems ?? [];
   const drops = ledger?.triage_items ?? [];
   const heldDrops = ledger?.held_items ?? [];
@@ -418,6 +459,7 @@ export function SecondScreenHud() {
           snapSeqRef.current += 1;
           setSnapshot(snap);
         }
+        triggerSlotFlash(res.slot ?? 'Gem');
       }
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err));
@@ -546,14 +588,20 @@ export function SecondScreenHud() {
                 <button
                   type="button"
                   className={weaponSet === 1 ? 'is-active' : ''}
-                  onClick={() => setWeaponSet(1)}
+                  onClick={() => {
+                    setWeaponSet(1);
+                    void setActiveWeaponSet(1).catch(() => {});
+                  }}
                 >
                   {t.char.set1}
                 </button>
                 <button
                   type="button"
                   className={weaponSet === 2 ? 'is-active' : ''}
-                  onClick={() => setWeaponSet(2)}
+                  onClick={() => {
+                    setWeaponSet(2);
+                    void setActiveWeaponSet(2).catch(() => {});
+                  }}
                 >
                   {t.char.set2}
                 </button>
@@ -564,6 +612,7 @@ export function SecondScreenHud() {
           <div className="ss-gear-stage">
             <PaperdollAltar
               lang={lang}
+              englishNames={englishNames}
               items={snapshot?.equipped_items ?? {}}
               socketedJewels={socketedJewels}
               allocatedJewelSockets={allocatedJewelSockets}
@@ -572,6 +621,7 @@ export function SecondScreenHud() {
               selectedJewelSocket={inspectedJewelSocket}
               highlightedSlot={highlightTarget.slot}
               highlightedScore={highlightTarget.score}
+              justCapturedSlots={justCapturedSlots}
               compact
               updateGearMode={updateGearMode}
               onSelectSlot={(slot) => {
@@ -592,6 +642,7 @@ export function SecondScreenHud() {
               <div className="ss-lens-overlay">
                 <ItemLens
                   lang={lang}
+                  englishNames={englishNames}
                   slot={inspectedSlot}
                   item={snapshot?.equipped_items[inspectedSlot]}
                   busy={busy}
@@ -611,6 +662,7 @@ export function SecondScreenHud() {
               <div className="ss-lens-overlay">
                 <ItemLens
                   lang={lang}
+                  englishNames={englishNames}
                   slot="Jewel"
                   customTitle={`${lang === 'en' ? 'Jewel' : 'Joia'} · ${inspectedJewelSocket}`}
                   item={socketedJewels[inspectedJewelSocket]}
@@ -658,15 +710,21 @@ export function SecondScreenHud() {
                     <div className="route-row-text">
                       <div className="route-row-head">
                         <span className="route-row-name">
-                          {lang === 'pt-BR' ? node.name_pt || node.name_en : node.name_en || node.name_pt}
+                          {displayPassiveName(node, lang, englishNames)}
                         </span>
                         {node.hop_cost != null && (
-                          <span className="rpg-chip chip-gold">
-                            {node.hop_cost} {t.passives.ptsAway}
+                          <span className={`rpg-chip ${node.hop_cost === 1 && node.kind !== 'ascendancy' ? 'chip-ok' : 'chip-gold'}`}>
+                            {node.hop_cost === 1 && node.kind !== 'ascendancy'
+                              ? t.passives.directNow
+                              : `${node.hop_cost} ${t.passives.ptsAway}`}
                           </span>
                         )}
                       </div>
-                      <div className="route-row-sub">{node.reason}</div>
+                      <div className="route-row-sub">
+                        {node.path_steps && node.path_steps.length > 1
+                          ? `${t.passives.firstClick}: ${node.path_steps[0]} → ${displayPassiveName(node, lang, englishNames)}`
+                          : node.reason}
+                      </div>
                     </div>
                   </button>
                 ))
@@ -677,10 +735,37 @@ export function SecondScreenHud() {
           <div className="ss-mid-half">
             <div className="folio-subhead">
               <span className="folio-kicker">{t.secondScreen.gemsTitle}</span>
-              <span className="folio-counter">{gems.length}</span>
+              <span className="folio-counter">{skillGroups.length || gems.length}</span>
             </div>
             <div className="gem-list">
-              {gems.length === 0 ? (
+              {skillGroups.length > 0 ? (
+                skillGroups.map((g) => (
+                  <div key={g.active_gem} className="gem-row is-compact">
+                    <GemOrb
+                      colorClass={g.slot === 'spirit' ? 'gem-spirit' : 'gem-int'}
+                      kind={g.slot === 'spirit' ? 'spirit' : 'active'}
+                      size={22}
+                    />
+                    <div className="gem-row-body">
+                      <div className="gem-row-top">
+                        <span className="gem-row-name">
+                          {displayGameName(g.active_gem, englishNames)}
+                        </span>
+                        {g.level != null && (
+                          <span className="rpg-chip chip-ok">
+                            {t.char.lvl} {g.level}
+                          </span>
+                        )}
+                      </div>
+                      {g.supports.length > 0 && (
+                        <div className="gem-row-tags">
+                          {g.supports.map((s) => displayGameName(s, englishNames)).join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))
+              ) : gems.length === 0 ? (
                 <div className="drawer-empty">{t.char.noGems}</div>
               ) : (
                 gems.map((gem) => (
@@ -688,7 +773,9 @@ export function SecondScreenHud() {
                     <GemOrb colorClass={gemColorClass(gem)} kind={gem.kind} size={24} />
                     <div className="gem-row-body">
                       <div className="gem-row-top">
-                        <span className="gem-row-name">{gem.name}</span>
+                        <span className="gem-row-name">
+                          {displayGameName(gem.name, englishNames)}
+                        </span>
                         {gem.level != null && (
                           <span className="rpg-chip chip-ok">
                             {t.char.lvl} {gem.level}
@@ -734,6 +821,7 @@ export function SecondScreenHud() {
           {triageTab === 'triage' ? (
             <TriagePanel
               lang={lang}
+              englishNames={englishNames}
               drops={drops}
               pendingItems={pendingItems}
               evaluatingLabel={evaluatingLabel}
@@ -775,6 +863,7 @@ export function SecondScreenHud() {
               )}
               <TriagePanel
                 lang={lang}
+                englishNames={englishNames}
                 drops={heldDrops}
                 isHeldList
                 busy={busy}

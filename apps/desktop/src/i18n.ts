@@ -46,6 +46,17 @@ export interface CopyBundle {
     updateGear: string;
     updateGearDone: string;
     updateGearBanner: string;
+    savedFlash: string;
+    lastUpdated: string;
+    twoHandTag: string;
+    oneHandTag: string;
+    twoHandMirror: string;
+    updateSkillsHint: string;
+    scanSkillsBtn: string;
+    scanningSkills: string;
+    activeLinkTarget: string;
+    equippedSkills: string;
+    unlinkedGems: string;
     ctrlCOn: string;
     ctrlCOff: string;
     scan: string;
@@ -110,6 +121,8 @@ export interface CopyBundle {
     chatPlaceholder: string;
     send: string;
     thinking: string;
+    youLabel: string;
+    strategistLabel: string;
     quickUpgrade: string;
     quickNext5: string;
     quickGems: string;
@@ -143,6 +156,12 @@ export interface CopyBundle {
     reanalyzing: string;
     reanalyzeBtn: string;
     ptsAway: string;
+    directNow: string;
+    firstClick: string;
+    ascTrialBadge: string;
+    unspentPoints: string;
+    nextPointLvl: string;
+    connectedNowTitle: string;
     jewelSockets: string;
     emptySocket: string;
     socketJewelBtn: string;
@@ -265,6 +284,9 @@ export interface CopyBundle {
     treeTitle: string;
     treeRefresh: string;
     ctrlCListenerLabel: string;
+    englishNamesLabel: string;
+    englishNamesOn: string;
+    englishNamesOff: string;
     exportBuild: string;
     copyJson: string;
     tosBadge: string;
@@ -291,6 +313,7 @@ export interface CopyBundle {
     held: string;
     stashCaptured: string;
     stashScanned: string;
+    skillsScanned: string;
     stashAudited: string;
     stashConsumed: string;
     cacheCleared: string;
@@ -328,7 +351,18 @@ export const COPY: Record<Language, CopyBundle> = {
       modeEval: 'Avaliar',
       updateGear: 'Atualizar Equipamentos',
       updateGearDone: 'Concluir',
-      updateGearBanner: 'Modo Atualização ativo — dê Ctrl+C nos seus itens equipados, patuás e joias no jogo.',
+      updateGearBanner: 'Modo Atualização ativo — dê Ctrl+C nos seus itens equipados, patuás, joias e habilidades no jogo.',
+      savedFlash: 'SALVO',
+      lastUpdated: 'Salvo agora',
+      twoHandTag: '2M',
+      oneHandTag: '1M',
+      twoHandMirror: '2 Mãos',
+      updateSkillsHint: 'Ative Atualizar Equipamentos e dê Ctrl+C na Habilidade e depois nos Reforços dela — ou clique Scan Tela G.',
+      scanSkillsBtn: 'Scan Tela G',
+      scanningSkills: 'Lendo G...',
+      activeLinkTarget: 'Alvo p/ Reforços',
+      equippedSkills: 'Habilidades & Links',
+      unlinkedGems: 'Outras Gemas',
       ctrlCOn: 'Ctrl+C Ativo',
       ctrlCOff: 'Ouvir Ctrl+C',
       scan: 'Scan',
@@ -393,6 +427,8 @@ export const COPY: Record<Language, CopyBundle> = {
       chatPlaceholder: 'Pergunte sobre upgrades, crafts, passivas ou gemas...',
       send: 'Enviar',
       thinking: 'Pensando...',
+      youLabel: 'Você',
+      strategistLabel: 'Estrategista IA',
       quickUpgrade: 'Próximo upgrade?',
       quickNext5: 'Próximas 5 passivas?',
       quickGems: 'Revisar gemas',
@@ -426,6 +462,12 @@ export const COPY: Record<Language, CopyBundle> = {
       reanalyzing: 'Reanalisando...',
       reanalyzeBtn: 'Reanalisar',
       ptsAway: 'pts',
+      directNow: '1 pt · Direto',
+      firstClick: '1º clique',
+      ascTrialBadge: 'Ascensão (Trial)',
+      unspentPoints: 'pts livres',
+      nextPointLvl: '+1 pt no Nv.',
+      connectedNowTitle: 'Conectadas Agora (1 pt)',
       jewelSockets: 'Encaixes de Joia Alocados',
       emptySocket: 'Joia não informada',
       socketJewelBtn: 'Colar Joia',
@@ -548,6 +590,9 @@ export const COPY: Record<Language, CopyBundle> = {
       treeTitle: 'Árvore Oficial PoE 2 (Local)',
       treeRefresh: 'Atualizar Árvore GGG',
       ctrlCListenerLabel: 'Captura automática de Ctrl+C',
+      englishNamesLabel: 'Nomes de itens, gemas e passivas sempre em Inglês',
+      englishNamesOn: 'Inglês (PoE 2)',
+      englishNamesOff: 'Idioma da UI',
       exportBuild: 'Exportar .build',
       copyJson: 'Copiar JSON',
       tosBadge: '100% ToS-Safe (Passivo)',
@@ -574,6 +619,7 @@ export const COPY: Record<Language, CopyBundle> = {
       held: 'Colocado no Baú',
       stashCaptured: 'Salvo no Baú Inteligente',
       stashScanned: 'Aba do Baú lida com sucesso',
+      skillsScanned: 'Habilidades lidas com sucesso',
       stashAudited: 'Auditoria do Baú concluída',
       stashConsumed: 'Estoque atualizado (-1)',
       cacheCleared: 'Cache LRU limpo',
@@ -609,7 +655,18 @@ export const COPY: Record<Language, CopyBundle> = {
       modeEval: 'Evaluate',
       updateGear: 'Update Equipment',
       updateGearDone: 'Done',
-      updateGearBanner: 'Update Mode active — press Ctrl+C on your equipped gear, charms, and jewels in game.',
+      updateGearBanner: 'Update Mode active — press Ctrl+C on your equipped gear, charms, jewels, and skills in game.',
+      savedFlash: 'SAVED',
+      lastUpdated: 'Saved now',
+      twoHandTag: '2H',
+      oneHandTag: '1H',
+      twoHandMirror: '2-Hand',
+      updateSkillsHint: 'Enable Update Equipment and press Ctrl+C on a Skill, then its Supports — or click Scan G Screen.',
+      scanSkillsBtn: 'Scan G Screen',
+      scanningSkills: 'Scanning...',
+      activeLinkTarget: 'Support Target',
+      equippedSkills: 'Skills & Links',
+      unlinkedGems: 'Other Gems',
       ctrlCOn: 'Ctrl+C Live',
       ctrlCOff: 'Watch Ctrl+C',
       scan: 'Scan',
@@ -674,6 +731,8 @@ export const COPY: Record<Language, CopyBundle> = {
       chatPlaceholder: 'Ask about upgrades, crafts, passives, or gems...',
       send: 'Send',
       thinking: 'Thinking...',
+      youLabel: 'You',
+      strategistLabel: 'AI Strategist',
       quickUpgrade: 'Next upgrade?',
       quickNext5: 'Next 5 passives?',
       quickGems: 'Review gems',
@@ -707,6 +766,12 @@ export const COPY: Record<Language, CopyBundle> = {
       reanalyzing: 'Re-analyzing...',
       reanalyzeBtn: 'Re-analyze',
       ptsAway: 'pts',
+      directNow: '1 pt · Now',
+      firstClick: '1st click',
+      ascTrialBadge: 'Ascendancy (Trial)',
+      unspentPoints: 'pts free',
+      nextPointLvl: '+1 pt at Lv.',
+      connectedNowTitle: 'Connected Now (1 pt)',
       jewelSockets: 'Allocated Jewel Sockets',
       emptySocket: 'No jewel set',
       socketJewelBtn: 'Paste Jewel',
@@ -829,6 +894,9 @@ export const COPY: Record<Language, CopyBundle> = {
       treeTitle: 'Official PoE 2 Skill Tree (Local)',
       treeRefresh: 'Refresh GGG Tree',
       ctrlCListenerLabel: 'Automatic Ctrl+C Capture',
+      englishNamesLabel: 'Always show item, gem & passive names in English',
+      englishNamesOn: 'English (PoE 2)',
+      englishNamesOff: 'Match UI Language',
       exportBuild: 'Export .build',
       copyJson: 'Copy JSON',
       tosBadge: '100% ToS-Safe (Read-Only)',
@@ -855,6 +923,7 @@ export const COPY: Record<Language, CopyBundle> = {
       held: 'Moved to Smart Stash',
       stashCaptured: 'Saved to Smart Stash',
       stashScanned: 'Stash tab scanned',
+      skillsScanned: 'Skills panel scanned',
       stashAudited: 'Smart Stash audit complete',
       stashConsumed: 'Stock updated (-1)',
       cacheCleared: 'LRU cache cleared',

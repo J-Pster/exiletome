@@ -1,10 +1,13 @@
 import { ArrowLeft, ClipboardPaste, Trash2, X } from 'lucide-react';
 import { COPY, SLOT_LABELS } from '../i18n';
 import { EquippedItem, GearSlot, Language } from '../types';
+import { displayItemClass, displayItemTitles } from '../utils/englishNames';
+import { isTwoHandedWeapon } from '../utils/stats';
 import { SlotRpgIcon } from './RpgIcons';
 
 interface ItemLensProps {
   lang: Language;
+  englishNames?: boolean;
   slot: GearSlot;
   customTitle?: string;
   item?: EquippedItem;
@@ -21,6 +24,7 @@ interface ItemLensProps {
  */
 export function ItemLens({
   lang,
+  englishNames = true,
   slot,
   customTitle,
   item,
@@ -34,6 +38,10 @@ export function ItemLens({
   const meta = SLOT_LABELS[slot];
   const slotTitle = customTitle ?? (lang === 'en' ? meta.en : meta.pt);
   const rarClass = item ? `rar-${item.rarity.toLowerCase()}` : 'rar-empty';
+  const titles = item ? displayItemTitles(item, englishNames) : null;
+  const itemClassLabel = item ? displayItemClass(item.item_class, englishNames) : '';
+  const isWeaponSlot = slot === 'Weapon1' || slot === 'Weapon2';
+  const is2H = isWeaponSlot && isTwoHandedWeapon(item);
   const socketCount = item?.sockets
     ? item.sockets
         .trim()
@@ -71,14 +79,21 @@ export function ItemLens({
               <SlotRpgIcon slot={slot} itemClass={item.item_class} size={26} />
             </div>
             <div className="lens-banner-text">
-              <div className="lens-item-name">{item.name}</div>
-              {item.base_type && item.base_type !== item.name && (
-                <div className="lens-item-base">{item.base_type}</div>
+              <div className="lens-item-name">{titles?.title ?? item.name}</div>
+              {(titles?.base || itemClassLabel) && (
+                <div className="lens-item-base">
+                  {titles?.base || itemClassLabel}
+                </div>
               )}
             </div>
           </div>
 
           <div className="lens-stats-bar">
+            {isWeaponSlot && (
+              <span className={`rpg-chip ${is2H ? 'chip-gold' : ''}`}>
+                {is2H ? t.char.twoHandMirror : t.char.oneHandTag}
+              </span>
+            )}
             {item.item_level != null && (
               <span className="rpg-chip">
                 {t.char.ilvl} {item.item_level}

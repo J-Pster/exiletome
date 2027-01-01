@@ -412,6 +412,7 @@ interface SettingsModalProps {
   onToggleOverlay: () => void;
   onToggleSecondScreen: () => void;
   onToggleCtrlC: () => void;
+  onToggleEnglishNames: () => void;
   onInstallGnomeBridge: () => void;
   onClearEvalCache: () => void;
   onRefreshSkillTree: () => void;
@@ -436,6 +437,7 @@ export function SettingsModal({
   onToggleOverlay,
   onToggleSecondScreen,
   onToggleCtrlC,
+  onToggleEnglishNames,
   onInstallGnomeBridge,
   onClearEvalCache,
   onRefreshSkillTree,
@@ -990,6 +992,19 @@ export function SettingsModal({
                   {status?.clipboard_watcher_enabled ? t.char.ctrlCOn : t.char.ctrlCOff}
                 </button>
               </div>
+              <div className="modal-row-split">
+                <span className="cmd-label">{t.settings.englishNamesLabel}</span>
+                <button
+                  type="button"
+                  className={`btn-rpg btn-xs ${(aiStatus?.english_game_names ?? status?.english_game_names ?? true) ? 'btn-ok' : ''}`}
+                  disabled={busy}
+                  onClick={onToggleEnglishNames}
+                >
+                  {(aiStatus?.english_game_names ?? status?.english_game_names ?? true)
+                    ? t.settings.englishNamesOn
+                    : t.settings.englishNamesOff}
+                </button>
+              </div>
               <div className="hud-btn-pair">
                 <button type="button" className="btn-rpg btn-sm" disabled={busy} onClick={onRefreshSkillTree}>
                   <RefreshCw size={13} strokeWidth={1.75} aria-hidden="true" />
@@ -1015,10 +1030,10 @@ export function SettingsModal({
                   <span>{t.settings.tosBadge}</span>
                 </span>
                 <span
-                  className={`rpg-chip ${status?.paths.client_log_path ? 'chip-ok' : ''}`}
-                  title={status?.paths.client_log_path ?? ''}
+                  className={`rpg-chip ${status?.paths?.client_log_path ? 'chip-ok' : ''}`}
+                  title={status?.paths?.client_log_path ?? ''}
                 >
-                  {t.settings.clientLog}: {status?.paths.client_log_path ? t.settings.detected : t.settings.missing}
+                  {t.settings.clientLog}: {status?.paths?.client_log_path ? t.settings.detected : t.settings.missing}
                 </span>
                 <span
                   className={`rpg-chip ${status?.paths.build_planner_dir ? 'chip-ok' : ''}`}

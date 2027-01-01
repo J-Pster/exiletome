@@ -4,6 +4,7 @@ pub mod build_planner;
 pub mod client_log;
 pub mod clipboard;
 pub mod discovery;
+pub mod english_names;
 pub mod eval_cache;
 pub mod gnome_bridge;
 pub mod ledger;
@@ -535,6 +536,7 @@ Cria vinhas que desaceleram inimigos.
                         completed: false,
                         hop_cost: None,
                         path_steps: Vec::new(),
+                        path_ids: Vec::new(),
                         stats: Vec::new(),
                     },
                     PassiveRecommendation {
@@ -547,6 +549,7 @@ Cria vinhas que desaceleram inimigos.
                         completed: false,
                         hop_cost: None,
                         path_steps: Vec::new(),
+                        path_ids: Vec::new(),
                         stats: Vec::new(),
                     },
                 ]),
@@ -587,6 +590,7 @@ Cria vinhas que desaceleram inimigos.
             anthropic_api_key: None,
             openai_api_key: None,
             response_language: Some("pt-BR".to_string()),
+            english_game_names: None,
         })
         .unwrap();
         let pub_json = serde_json::to_string(&cfg.public_status()).unwrap();
@@ -1543,6 +1547,7 @@ Cria vinhas que desaceleram inimigos.
             anthropic_api_key: None,
             openai_api_key: None,
             response_language: None,
+            english_game_names: None,
         })
         .unwrap();
         let st1 = cfg.public_status();
@@ -1558,6 +1563,7 @@ Cria vinhas que desaceleram inimigos.
             anthropic_api_key: None,
             openai_api_key: None,
             response_language: Some("en".to_string()),
+            english_game_names: None,
         })
         .unwrap();
         assert_eq!(cfg.model, "gemini-2.5-pro");
@@ -1571,6 +1577,7 @@ Cria vinhas que desaceleram inimigos.
             anthropic_api_key: None,
             openai_api_key: None,
             response_language: None,
+            english_game_names: None,
         })
         .unwrap();
         let st2 = cfg.public_status();
@@ -1797,6 +1804,7 @@ Creates vines.
             completed: true,
             hop_cost: None,
             path_steps: Vec::new(),
+            path_ids: Vec::new(),
             stats: Vec::new(),
         }];
 
@@ -1814,6 +1822,7 @@ Creates vines.
                         completed: false,
                         hop_cost: None,
                         path_steps: Vec::new(),
+                        path_ids: Vec::new(),
                         stats: Vec::new(),
                     },
                     PassiveRecommendation {
@@ -1826,6 +1835,7 @@ Creates vines.
                         completed: false,
                         hop_cost: None,
                         path_steps: Vec::new(),
+                        path_ids: Vec::new(),
                         stats: Vec::new(),
                     },
                     PassiveRecommendation {
@@ -1838,6 +1848,7 @@ Creates vines.
                         completed: false,
                         hop_cost: None,
                         path_steps: Vec::new(),
+                        path_ids: Vec::new(),
                         stats: Vec::new(),
                     },
                 ]),
@@ -1976,6 +1987,7 @@ Creates vines.
                 completed: false,
                 hop_cost: None,
                 path_steps: Vec::new(),
+                path_ids: Vec::new(),
                 stats: Vec::new(),
             });
             ledger.chat_history.push(ChatTurn {
@@ -2448,6 +2460,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                     completed: false,
                     hop_cost: None,
                     path_steps: Vec::new(),
+                    path_ids: Vec::new(),
                     stats: Vec::new(),
                 },
                 PassiveRecommendation {
@@ -2460,6 +2473,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                     completed: false,
                     hop_cost: None,
                     path_steps: Vec::new(),
+                    path_ids: Vec::new(),
                     stats: Vec::new(),
                 },
                 PassiveRecommendation {
@@ -2472,6 +2486,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                     completed: false,
                     hop_cost: None,
                     path_steps: Vec::new(),
+                    path_ids: Vec::new(),
                     stats: Vec::new(),
                 },
             ],
@@ -2482,12 +2497,26 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
         assert!(validated.len() >= 3);
         assert!(!validated.iter().any(|r| r.id == "bastiao-da-floresta"));
         assert!(!validated.iter().any(|r| r.id == "physical67"));
-        assert_eq!(validated[0].id, "AscendancyDruid1Notable8");
-        assert_eq!(validated[0].hop_cost, Some(2));
-        assert!(!validated[0].stats.is_empty());
+        // Main tree connected nodes come first for level-ups, while Forced Outcome is still validated at 2 hops
+        let forced_rec = validated
+            .iter()
+            .find(|r| r.id == "AscendancyDruid1Notable8")
+            .expect("Forced Outcome must be kept in validated roadmap");
+        assert_eq!(forced_rec.hop_cost, Some(2));
+        assert!(!forced_rec.stats.is_empty());
+        assert_ne!(
+            validated[0].kind, "ascendancy",
+            "closest Main Tree connected passive must rank ahead of Ascendancy Trial option"
+        );
 
-        // Choosing The Unseen Path via extra_chosen_ids unlocks oracle_* nodes and excludes itself
+        // Choosing The Unseen Path via extra_chosen_ids unlocks nearby oracle_* nodes and excludes itself
         let chosen = vec!["AscendancyDruid1Notable2".to_string()];
+        let nearby_oracle = tree
+            .compute_frontier(&snap, &chosen, 6, 4)
+            .reachable_main
+            .into_iter()
+            .find(|n| n.node_id.starts_with("oracle_"))
+            .expect("at least one hidden Oracle node must be reachable within 6 hops");
         let after_choice = tree.validate_recommendations(
             vec![
                 PassiveRecommendation {
@@ -2500,18 +2529,20 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                     completed: false,
                     hop_cost: None,
                     path_steps: Vec::new(),
+                    path_ids: Vec::new(),
                     stats: Vec::new(),
                 },
                 PassiveRecommendation {
-                    id: "oracle_rust_king8".to_string(),
-                    name_pt: "Unquenchable Iron".to_string(),
-                    name_en: "Unquenchable Iron".to_string(),
+                    id: nearby_oracle.node_id.clone(),
+                    name_pt: nearby_oracle.name_en.clone(),
+                    name_en: nearby_oracle.name_en.clone(),
                     kind: "notable".to_string(),
                     reason: "Unlocked by The Unseen Path".to_string(),
                     priority: 2,
                     completed: false,
                     hop_cost: None,
                     path_steps: Vec::new(),
+                    path_ids: Vec::new(),
                     stats: Vec::new(),
                 },
             ],
@@ -2526,22 +2557,24 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             "just-chosen node must never be re-recommended"
         );
         assert!(
-            after_choice.iter().any(|r| r.id == "oracle_rust_king8"),
-            "hidden Oracle node must pass unlockConstraint when The Unseen Path is in extra_chosen_ids"
+            after_choice.iter().any(|r| r.id == nearby_oracle.node_id),
+            "nearby hidden Oracle node must pass unlockConstraint when The Unseen Path is in extra_chosen_ids"
         );
 
-        // Manually completed entries are preserved AND a valid far node with hop_cost: None does not trigger cleanup
+        // Manually completed entries are preserved, while across-the-tree nodes (e.g. crossbow29 / flasks7)
+        // MUST trigger cleanup and be rejected by validate_recommendations!
         let far_node = tree.get_by_id("crossbow29").expect("crossbow29 exists");
         let far_rec = PassiveRecommendation {
             id: far_node.id.clone(),
             name_pt: far_node.n.clone(),
             name_en: far_node.n.clone(),
             kind: far_node.k.clone(),
-            reason: "Long-term distant target".to_string(),
+            reason: "Across-the-tree disconnected target".to_string(),
             priority: 1,
             completed: false,
             hop_cost: None,
             path_steps: Vec::new(),
+            path_ids: Vec::new(),
             stats: far_node.s.clone(),
         };
         let manual_done = PassiveRecommendation {
@@ -2554,6 +2587,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             completed: true,
             hop_cost: Some(2),
             path_steps: Vec::new(),
+            path_ids: Vec::new(),
             stats: tree
                 .get_by_id("AscendancyDruid1Notable8")
                 .unwrap()
@@ -2561,10 +2595,14 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                 .clone(),
         };
         assert!(
-            !tree.roadmap_needs_cleanup(&[far_rec.clone(), manual_done.clone()], &snap, &[]),
-            "valid far node with hop_cost: None must not spuriously re-trigger cleanup"
+            tree.roadmap_needs_cleanup(&[far_rec.clone(), manual_done.clone()], &snap, &[]),
+            "across-the-tree node (>6 hops) MUST trigger cleanup so broken recommendations are purged"
         );
         let preserved = tree.validate_recommendations(vec![manual_done, far_rec], &snap, &[], 2);
+        assert!(
+            !preserved.iter().any(|r| r.id == "crossbow29"),
+            "across-the-tree node (>6 hops) MUST be rejected by validate_recommendations"
+        );
         let done_entry = preserved
             .iter()
             .find(|r| r.id == "AscendancyDruid1Notable8")
@@ -2649,7 +2687,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             "Storm Coil",
             vec!["+90 to maximum Life", "+25% to Fire Resistance"],
         );
-        let fp1 = compute_eval_fingerprint(&cand, &snap, &ledger, "pt-BR");
+        let fp1 = compute_eval_fingerprint(&cand, &snap, &ledger, "pt-BR", true);
         snap.equipped_items.insert(
             "Belt".to_string(),
             EquippedItem {
@@ -2673,7 +2711,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                 captured_at: Utc::now(),
             },
         );
-        let fp2 = compute_eval_fingerprint(&cand, &snap, &ledger, "pt-BR");
+        let fp2 = compute_eval_fingerprint(&cand, &snap, &ledger, "pt-BR", true);
         assert_ne!(fp1, fp2);
         assert_eq!(
             find_matching_equipped_slot(&cand, &snap).as_deref(),
@@ -2686,7 +2724,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
         snap_deaths.character.deaths += 5;
         assert_eq!(
             fp2,
-            compute_eval_fingerprint(&cand, &snap_deaths, &ledger, "pt-BR"),
+            compute_eval_fingerprint(&cand, &snap_deaths, &ledger, "pt-BR", true),
             "volatile deaths count must not invalidate eval cache"
         );
 
@@ -2713,7 +2751,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
         );
         assert_ne!(
             fp2,
-            compute_eval_fingerprint(&cand, &snap_other_res, &ledger, "pt-BR"),
+            compute_eval_fingerprint(&cand, &snap_other_res, &ledger, "pt-BR", true),
             "equipping resistance gear in another slot must invalidate eval cache"
         );
 
@@ -2730,8 +2768,8 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             ..cand.clone()
         };
         assert_ne!(
-            compute_eval_fingerprint(&ring_cand, &snap, &ledger, "pt-BR"),
-            compute_eval_fingerprint(&ring_cand, &snap_charm_cap, &ledger, "pt-BR"),
+            compute_eval_fingerprint(&ring_cand, &snap, &ledger, "pt-BR", true),
+            compute_eval_fingerprint(&ring_cand, &snap_charm_cap, &ledger, "pt-BR", true),
             "upgrading belt charm_slot_capacity must invalidate eval cache"
         );
 
@@ -2754,7 +2792,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
         });
         assert_ne!(
             fp2,
-            compute_eval_fingerprint(&cand, &snap_gems, &ledger, "pt-BR"),
+            compute_eval_fingerprint(&cand, &snap_gems, &ledger, "pt-BR", true),
             "changing captured_gems must invalidate eval cache"
         );
     }
@@ -2951,17 +2989,16 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             captured_at: Utc::now(),
         };
 
-        // 1-slot belt: replacing a charm must overwrite `Charm` instead of spawning phantom `Charm2`
+        // 1-slot belt with an OLD charm (>180s ago): replacing overwrites `Charm` (no phantom `Charm2`)
         let mut snap1 = LiveCharacterSnapshot::default();
         snap1.equipped_items.insert(
             "Belt".to_string(),
             make_belt(vec!["Has 1 Charm Slot"], vec![]),
         );
         assert_eq!(snap1.charm_slot_capacity(), 1);
-        assert_eq!(
-            CoreState::place_equipped_item(&mut snap1, make_charm("Thawing Charm"), None),
-            "Charm"
-        );
+        let mut old_charm = make_charm("Thawing Charm");
+        old_charm.captured_at = Utc::now() - chrono::Duration::seconds(600);
+        snap1.equipped_items.insert("Charm".to_string(), old_charm);
         assert_eq!(
             CoreState::place_equipped_item(&mut snap1, make_charm("Ruby Charm"), None),
             "Charm"
@@ -2969,13 +3006,29 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
         assert!(!snap1.equipped_items.contains_key("Charm2"));
         assert_eq!(snap1.equipped_items["Charm"].name, "Ruby Charm");
 
-        // Rare belt with base 1 + explicit `+1 Charm Slot` = capacity 2
+        // Rapid consecutive Ctrl+C of a 2nd distinct charm (<=180s) auto-expands to Charm2
+        // even if Belt shows 1 slot (e.g. belt not re-copied yet or passive grants extra slot)
+        assert_eq!(
+            CoreState::place_equipped_item(&mut snap1, make_charm("Sapphire Charm"), None),
+            "Charm2"
+        );
+        assert_eq!(snap1.equipped_items["Charm"].name, "Ruby Charm");
+        assert_eq!(snap1.equipped_items["Charm2"].name, "Sapphire Charm");
+
+        // Rare belt with base 1 + explicit `+1 Charm Slot` = capacity 2 (older charms replaced LRU!)
         let mut snap2 = LiveCharacterSnapshot::default();
         snap2.equipped_items.insert(
             "Belt".to_string(),
             make_belt(vec!["Has 1 Charm Slot"], vec!["+1 Charm Slot"]),
         );
         assert_eq!(snap2.charm_slot_capacity(), 2);
+        let mut old_c1 = make_charm("Old Charm A");
+        old_c1.captured_at = Utc::now() - chrono::Duration::seconds(600);
+        let mut old_c2 = make_charm("Old Charm B");
+        old_c2.captured_at = Utc::now() - chrono::Duration::seconds(500);
+        snap2.equipped_items.insert("Charm".to_string(), old_c1);
+        snap2.equipped_items.insert("Charm2".to_string(), old_c2);
+        // Copying 2 fresh charms replaces oldest (Charm) then 2nd oldest (Charm2) without spawning Charm3
         assert_eq!(
             CoreState::place_equipped_item(&mut snap2, make_charm("Ruby Charm"), None),
             "Charm"
@@ -2984,12 +3037,9 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             CoreState::place_equipped_item(&mut snap2, make_charm("Sapphire Charm"), None),
             "Charm2"
         );
-        // 3rd distinct charm wraps back to Charm and must NOT create phantom Charm3
-        assert_eq!(
-            CoreState::place_equipped_item(&mut snap2, make_charm("Topaz Charm"), None),
-            "Charm"
-        );
         assert!(!snap2.equipped_items.contains_key("Charm3"));
+        assert_eq!(snap2.equipped_items["Charm"].name, "Ruby Charm");
+        assert_eq!(snap2.equipped_items["Charm2"].name, "Sapphire Charm");
 
         // PT-BR belt with base 1 + explicit `+2(1-2) Espaços de Patuá` = capacity 3
         let mut snap3 = LiveCharacterSnapshot::default();
@@ -3165,12 +3215,64 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             "Viper Heart"
         );
 
-        let (_, ring_lbl) = equipped_context_and_label(&snap, &GearSlot::Ring1);
+        let (_, ring_lbl) = equipped_context_and_label(&snap, &GearSlot::Ring1, false);
         assert_eq!(ring_lbl.as_deref(), Some("Bramble Band / Storm Loop"));
-        let (_, charm_lbl) = equipped_context_and_label(&snap, &GearSlot::Charm2);
+        let (_, charm_lbl) = equipped_context_and_label(&snap, &GearSlot::Charm2, false);
         assert_eq!(charm_lbl.as_deref(), Some("Thawing Charm / Stone Charm"));
-        let (_, jewel_lbl) = equipped_context_and_label(&snap, &GearSlot::Jewel);
+        let (_, jewel_lbl) = equipped_context_and_label(&snap, &GearSlot::Jewel, false);
         assert_eq!(jewel_lbl.as_deref(), Some("Viper Heart"));
+
+        // PT-BR multi-slot labels translate each item individually before joining with " / "
+        let mut pt_snap = LiveCharacterSnapshot::default();
+        pt_snap.equipped_items.insert(
+            "Charm".to_string(),
+            make_eq(GearSlot::Charm, "Patuá de Safira do Investigador", vec![]),
+        );
+        pt_snap.equipped_items.insert(
+            "Charm2".to_string(),
+            make_eq(GearSlot::Charm2, "Patuá de Rubi", vec![]),
+        );
+        pt_snap.equipped_items.insert(
+            "Ring1".to_string(),
+            make_eq(GearSlot::Ring1, "Anel de Rubi", vec![]),
+        );
+        pt_snap.equipped_items.insert(
+            "Ring2".to_string(),
+            make_eq(GearSlot::Ring2, "Anel de Safira", vec![]),
+        );
+        pt_snap.socketed_jewels.insert(
+            "jewel_slot_1".to_string(),
+            make_eq(GearSlot::Jewel, "Safira", vec![]),
+        );
+        pt_snap.socketed_jewels.insert(
+            "jewel_slot_2".to_string(),
+            make_eq(GearSlot::Jewel, "Rubi", vec![]),
+        );
+
+        let (_, pt_charms_en) = equipped_context_and_label(&pt_snap, &GearSlot::Charm, true);
+        assert_eq!(
+            pt_charms_en.as_deref(),
+            Some("Sapphire Charm / Ruby Charm"),
+            "each PT-BR charm must translate individually instead of collapsing via prefix match"
+        );
+        let (_, pt_charms_raw) = equipped_context_and_label(&pt_snap, &GearSlot::Charm, false);
+        assert_eq!(
+            pt_charms_raw.as_deref(),
+            Some("Patuá de Safira do Investigador / Patuá de Rubi")
+        );
+
+        let (_, pt_rings_en) = equipped_context_and_label(&pt_snap, &GearSlot::Ring1, true);
+        assert_eq!(
+            pt_rings_en.as_deref(),
+            Some("Ruby Ring / Sapphire Ring"),
+            "each PT-BR ring must translate individually before joining"
+        );
+        let (_, pt_jewels_en) = equipped_context_and_label(&pt_snap, &GearSlot::Jewel, true);
+        assert_eq!(
+            pt_jewels_en.as_deref(),
+            Some("Sapphire / Ruby"),
+            "each PT-BR socketed jewel must translate individually before joining"
+        );
     }
 
     #[test]
@@ -3206,6 +3308,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             completed: false,
             hop_cost: None,
             path_steps: Vec::new(),
+            path_ids: Vec::new(),
             stats: asc_node.s.clone(),
         };
 
@@ -3244,6 +3347,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             completed: false,
             hop_cost: None,
             path_steps: Vec::new(),
+            path_ids: Vec::new(),
             stats: hidden_node.s.clone(),
         };
 
@@ -3324,6 +3428,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                     completed: false,
                     hop_cost: Some(2),
                     path_steps: Vec::new(),
+                    path_ids: Vec::new(),
                     stats: forced.s.clone(),
                 },
                 PassiveRecommendation {
@@ -3336,6 +3441,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                     completed: false,
                     hop_cost: Some(2),
                     path_steps: Vec::new(),
+                    path_ids: Vec::new(),
                     stats: unseen.s.clone(),
                 },
             ];
@@ -3466,6 +3572,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             completed: false,
             hop_cost: Some(2),
             path_steps: Vec::new(),
+            path_ids: Vec::new(),
             stats: Vec::new(),
         };
         ledger.passive_roadmap = vec![existing.clone()];
@@ -3481,6 +3588,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                 completed: false,
                 hop_cost: None,
                 path_steps: Vec::new(),
+                path_ids: Vec::new(),
                 stats: Vec::new(),
             }]),
             new_decision: Some("Ring upgrade prioritized".to_string()),
@@ -3593,7 +3701,20 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
         );
 
         // Strategist roadmap validation without archetype switch must reject planned passives,
-        // accept unlockConstraint nodes they unlock, and stay clean under active_ledger's cleanup check.
+        // accept nearby unlockConstraint nodes they unlock, and stay clean under active_ledger's cleanup check.
+        let nearby_oracle_id = reachable_main
+            .iter()
+            .find_map(|n| {
+                n["node_id"]
+                    .as_str()
+                    .filter(|id| id.starts_with("oracle_"))
+                    .map(ToString::to_string)
+            })
+            .expect("nearby unlocked oracle_* node in Strategist frontier");
+        let nearby_oracle_name = tree
+            .get_by_id(&nearby_oracle_id)
+            .map(|n| n.n.clone())
+            .unwrap();
         let mut chat_patch = LedgerPatch {
             passive_roadmap: Some(vec![
                 PassiveRecommendation {
@@ -3606,18 +3727,20 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                     completed: false,
                     hop_cost: None,
                     path_steps: Vec::new(),
+                    path_ids: Vec::new(),
                     stats: Vec::new(),
                 },
                 PassiveRecommendation {
-                    id: "oracle_rust_king8".to_string(),
-                    name_pt: "Unquenchable Iron".to_string(),
-                    name_en: "Unquenchable Iron".to_string(),
+                    id: nearby_oracle_id.clone(),
+                    name_pt: nearby_oracle_name.clone(),
+                    name_en: nearby_oracle_name.clone(),
                     kind: "notable".to_string(),
                     reason: "Unlocked by planned The Unseen Path".to_string(),
                     priority: 2,
                     completed: false,
                     hop_cost: None,
                     path_steps: Vec::new(),
+                    path_ids: Vec::new(),
                     stats: Vec::new(),
                 },
                 PassiveRecommendation {
@@ -3630,6 +3753,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                     completed: false,
                     hop_cost: None,
                     path_steps: Vec::new(),
+                    path_ids: Vec::new(),
                     stats: Vec::new(),
                 },
             ]),
@@ -3649,8 +3773,8 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             ledger
                 .passive_roadmap
                 .iter()
-                .any(|r| r.id == "oracle_rust_king8"),
-            "Strategist validation must accept unlockConstraint node unlocked by planned_passive_ids"
+                .any(|r| r.id == nearby_oracle_id),
+            "Strategist validation must accept nearby unlockConstraint node unlocked by planned_passive_ids"
         );
         assert!(
             !tree.roadmap_needs_cleanup(
@@ -3676,18 +3800,20 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                     completed: false,
                     hop_cost: None,
                     path_steps: Vec::new(),
+                    path_ids: Vec::new(),
                     stats: Vec::new(),
                 },
                 PassiveRecommendation {
-                    id: "oracle_rust_king8".to_string(),
-                    name_pt: "Unquenchable Iron".to_string(),
-                    name_en: "Unquenchable Iron".to_string(),
+                    id: nearby_oracle_id.clone(),
+                    name_pt: nearby_oracle_name,
+                    name_en: tree.get_by_id(&nearby_oracle_id).unwrap().n.clone(),
                     kind: "notable".to_string(),
                     reason: "Should be dropped once old planned unlock is cleared".to_string(),
                     priority: 2,
                     completed: false,
                     hop_cost: None,
                     path_steps: Vec::new(),
+                    path_ids: Vec::new(),
                     stats: Vec::new(),
                 },
             ]),
@@ -3904,7 +4030,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
         }
         let snap34 = state.snapshot.read().await.clone();
         let mut ledger34 = state.active_ledger().await;
-        let unlocked = reconcile_stash_with_snapshot(&mut ledger34, &snap34, "pt-BR", None);
+        let unlocked = reconcile_stash_with_snapshot(&mut ledger34, &snap34, "pt-BR", true, None);
         assert!(
             unlocked.iter().any(|s| s.contains("Talismã da Aurora")),
             "leveling to 34 must return unlocked stash item title"
@@ -4343,7 +4469,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                 updated_at: Utc::now(),
             },
         ];
-        reconcile_stash_with_snapshot(&mut sock_ledger, &snap, "en", None);
+        reconcile_stash_with_snapshot(&mut sock_ledger, &snap, "en", true, None);
         let socket_alerts: Vec<_> = sock_ledger
             .smart_stash
             .alerts
@@ -4366,7 +4492,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             .smart_stash
             .items
             .retain(|i| i.id == "sock:soul-core-of-puhuarte");
-        reconcile_stash_with_snapshot(&mut sock_ledger, &snap, "en", None);
+        reconcile_stash_with_snapshot(&mut sock_ledger, &snap, "en", true, None);
         assert!(
             !sock_ledger
                 .smart_stash
@@ -4450,7 +4576,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                 audit_note: None,
             },
         ];
-        let unlocked = reconcile_stash_with_snapshot(&mut jump_ledger, &snap, "en", Some(32));
+        let unlocked = reconcile_stash_with_snapshot(&mut jump_ledger, &snap, "en", true, Some(32));
         assert!(
             unlocked.iter().any(|t| t.contains("Storm Band")),
             "multi-level jump 32->34 must unlock Lv 33 held gear"
@@ -4656,7 +4782,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             crate::clipboard::ParsedClipboardEntry::Gem(g) => assert_eq!(g.kind, "support"),
             other => panic!("expected Gem, got {other:?}"),
         }
-        match classify_clipboard_entry_to_stash(parsed_en, None, "en") {
+        match classify_clipboard_entry_to_stash(parsed_en, None, "en", true) {
             StashCaptureOutcome::Stack(item, _) => {
                 assert_eq!(item.kind, "cut_gem");
                 assert_eq!(item.canonical_en, "Brutality");
@@ -4666,12 +4792,14 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
         }
 
         let brutalidade_pt = "Classe do Item: Gemas de Reforço\nRaridade: Gema\nBrutalidade\n--------\nNível: 1\n--------\nReforça qualquer habilidade que acerta inimigos.";
+        let parsed_pt = parse_poe2_clipboard_any(brutality_en, None).unwrap();
+        let _ = parsed_pt;
         let parsed_pt = parse_poe2_clipboard_any(brutalidade_pt, None).unwrap();
         match &parsed_pt {
             crate::clipboard::ParsedClipboardEntry::Gem(g) => assert_eq!(g.kind, "support"),
             other => panic!("expected Gem, got {other:?}"),
         }
-        match classify_clipboard_entry_to_stash(parsed_pt, None, "pt-BR") {
+        match classify_clipboard_entry_to_stash(parsed_pt, None, "pt-BR", false) {
             StashCaptureOutcome::Stack(item, _) => {
                 assert_eq!(item.kind, "cut_gem");
                 assert_eq!(item.canonical_en, "Brutalidade");
@@ -4683,7 +4811,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
         // Uncut Support Gem where only item_class carries "Support" still resolves to uncut_support
         let uncut_cls_support = "Item Class: Uncut Support Gems\nRarity: Currency\nUncut Gem\n--------\nLevel: 2\n--------\nCreates a Support Gem";
         let parsed_uncut = parse_poe2_clipboard_any(uncut_cls_support, None).unwrap();
-        match classify_clipboard_entry_to_stash(parsed_uncut, None, "en") {
+        match classify_clipboard_entry_to_stash(parsed_uncut, None, "en", true) {
             StashCaptureOutcome::Stack(item, _) => {
                 assert_eq!(item.kind, "uncut_support");
                 assert_eq!(item.canonical_en, "Uncut Support Gem");
@@ -4804,7 +4932,8 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             audit_note: None,
         });
 
-        let unlocked1 = reconcile_stash_with_snapshot(&mut jump_ledger, &jump_snap, "en", Some(32));
+        let unlocked1 =
+            reconcile_stash_with_snapshot(&mut jump_ledger, &jump_snap, "en", true, Some(32));
         assert_eq!(jump_ledger.smart_stash.last_level_jump, Some((32, 34)));
         assert!(unlocked1.iter().any(|t| t.contains("Dawn Signet")));
         assert!(jump_ledger
@@ -4815,7 +4944,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
                 && a.item_id.as_deref() == Some("held-lv33")));
 
         // Subsequent poll/sweeper call with prev_level = None at Lv 34 must preserve the alert!
-        let _ = reconcile_stash_with_snapshot(&mut jump_ledger, &jump_snap, "en", None);
+        let _ = reconcile_stash_with_snapshot(&mut jump_ledger, &jump_snap, "en", true, None);
         assert_eq!(jump_ledger.smart_stash.last_level_jump, Some((32, 34)));
         assert!(
             jump_ledger
@@ -4828,7 +4957,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
 
         // Advancing to Lv 35 clears the stale jump and expires the Lv 33 LevelUnlocked alert
         jump_snap.character.level = Some(35);
-        let _ = reconcile_stash_with_snapshot(&mut jump_ledger, &jump_snap, "en", None);
+        let _ = reconcile_stash_with_snapshot(&mut jump_ledger, &jump_snap, "en", true, None);
         assert_eq!(jump_ledger.smart_stash.last_level_jump, None);
         assert!(
             !jump_ledger
@@ -4882,7 +5011,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
         dw_snap
             .equipped_items
             .insert("Offhand1".to_string(), offhand_mace);
-        reconcile_stash_with_snapshot(&mut offhand_ledger, &dw_snap, "en", None);
+        reconcile_stash_with_snapshot(&mut offhand_ledger, &dw_snap, "en", true, None);
         assert!(
             !offhand_ledger
                 .smart_stash
@@ -4902,7 +5031,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
         quiver_snap
             .equipped_items
             .insert("Offhand1".to_string(), offhand_quiver);
-        reconcile_stash_with_snapshot(&mut offhand_ledger, &quiver_snap, "en", None);
+        reconcile_stash_with_snapshot(&mut offhand_ledger, &quiver_snap, "en", true, None);
         assert!(
             !offhand_ledger
                 .smart_stash
@@ -4922,7 +5051,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
         focus_snap
             .equipped_items
             .insert("Offhand1".to_string(), offhand_focus);
-        reconcile_stash_with_snapshot(&mut offhand_ledger, &focus_snap, "en", None);
+        reconcile_stash_with_snapshot(&mut offhand_ledger, &focus_snap, "en", true, None);
         let focus_alert = offhand_ledger
             .smart_stash
             .alerts
@@ -4963,6 +5092,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             parse_poe2_clipboard_any(exalted_en, None).unwrap(),
             None,
             "en",
+            true,
         ) {
             StashCaptureOutcome::Stack(item, mode) => {
                 assert_eq!(mode, UpsertQuantityMode::Set);
@@ -4986,6 +5116,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             parse_poe2_clipboard_any(exalted_stack_only, None).unwrap(),
             None,
             "en",
+            true,
         ) {
             StashCaptureOutcome::Stack(item, _) => {
                 assert_eq!(item.quantity, 2);
@@ -5000,9 +5131,11 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             parse_poe2_clipboard_any(exalted_pt, None).unwrap(),
             None,
             "pt-BR",
+            true,
         ) {
             StashCaptureOutcome::Stack(item, _) => {
                 assert_eq!(item.quantity, 3);
+                assert_eq!(item.name, "Exalted Orb");
                 assert_eq!(item.effect, "Melhora um item raro com um novo modificador");
                 assert!(!item.effect.contains("Tamanho da Pilha"));
             }
@@ -5015,6 +5148,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             parse_poe2_clipboard_any(greater_body_rune, None).unwrap(),
             None,
             "en",
+            true,
         ) {
             StashCaptureOutcome::Stack(item, mode) => {
                 assert_eq!(mode, UpsertQuantityMode::Set);
@@ -5037,6 +5171,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             parse_poe2_clipboard_any(unlisted_soul_core, None).unwrap(),
             None,
             "en",
+            true,
         ) {
             StashCaptureOutcome::Stack(item, _) => {
                 assert_eq!(item.drawer, StashDrawer::Socketables);
@@ -5056,6 +5191,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             parse_poe2_clipboard_any(unlisted_rune_pt, None).unwrap(),
             None,
             "pt-BR",
+            true,
         ) {
             StashCaptureOutcome::Stack(item, _) => {
                 assert_eq!(item.drawer, StashDrawer::Socketables);
@@ -5094,11 +5230,12 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             other => panic!("expected Gem, got {other:?}"),
         }
         let spirit_stack =
-            match classify_clipboard_entry_to_stash(parsed_uncut_spirit, None, "pt-BR") {
+            match classify_clipboard_entry_to_stash(parsed_uncut_spirit, None, "pt-BR", true) {
                 StashCaptureOutcome::Stack(item, _) => {
                     assert_eq!(item.drawer, StashDrawer::Gems);
                     assert_eq!(item.kind, "uncut_spirit");
                     assert_eq!(item.canonical_en, "Uncut Spirit Gem");
+                    assert_eq!(item.name, "Uncut Spirit Gem");
                     assert_eq!(item.id, "gem:uncut-spirit-gem:lv9");
                     item
                 }
@@ -5111,6 +5248,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             parse_poe2_clipboard_any(generic_uncut_spirit_pt, None).unwrap(),
             None,
             "pt-BR",
+            true,
         ) {
             StashCaptureOutcome::Stack(item, _) => {
                 assert_eq!(item.kind, "uncut_spirit");
@@ -5130,7 +5268,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             }
             other => panic!("expected Gem, got {other:?}"),
         }
-        match classify_clipboard_entry_to_stash(parsed_cut_spirit, None, "pt-BR") {
+        match classify_clipboard_entry_to_stash(parsed_cut_spirit, None, "pt-BR", true) {
             StashCaptureOutcome::Stack(item, _) => {
                 assert_eq!(item.kind, "cut_gem");
                 assert_eq!(item.id, "gem:arauto-do-trovao:lv8");
@@ -5163,7 +5301,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             source: DataSource::Clipboard,
             captured_at: now,
         });
-        reconcile_stash_with_snapshot(&mut spirit_ledger, &spirit_snap, "pt-BR", None);
+        reconcile_stash_with_snapshot(&mut spirit_ledger, &spirit_snap, "pt-BR", true, None);
         assert!(
             !spirit_ledger
                 .smart_stash
@@ -5308,7 +5446,7 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             captured_at: now,
         });
 
-        reconcile_stash_with_snapshot(&mut prio_ledger, &prio_snap, "en", Some(33));
+        reconcile_stash_with_snapshot(&mut prio_ledger, &prio_snap, "en", true, Some(33));
         assert_eq!(prio_ledger.smart_stash.alerts.len(), 6);
         assert_eq!(
             prio_ledger.smart_stash.alerts[0].kind,
@@ -5598,5 +5736,1221 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             .expect("Exalted Orb must land in Smart Stash Currency drawer");
         assert_eq!(orb.drawer, StashDrawer::Currency);
         assert_eq!(orb.quantity, 2);
+    }
+
+    #[tokio::test]
+    async fn v07_english_names_2h_offhand_clearing_multicharm_lru_and_connected_passives() {
+        use crate::english_names::{
+            canonicalize_equipped_item_to_english, translate_game_name_to_en,
+            translate_item_class_to_en,
+        };
+        use crate::models::{
+            is_two_handed_weapon, two_handed_locks_offhand, DataSource, DiscoveredPaths,
+            EquippedItem, PassiveNodeEntry,
+        };
+        use crate::skilltree::{SkillTreeGraph, MAX_NEXT_MAIN_HOPS};
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use chrono::{Duration, Utc};
+        use tower::ServiceExt;
+
+        // 1. English name canonicalizer translates PT-BR classes, uniques, bases, charms, gems & runes
+        assert_eq!(translate_item_class_to_en("Talismãs"), "Talismans");
+        assert_eq!(translate_item_class_to_en("Patuás"), "Charms");
+        assert_eq!(
+            translate_game_name_to_en("Arrastilha").as_deref(),
+            Some("Keelhaul")
+        );
+        assert_eq!(
+            translate_game_name_to_en("Talismã de Metamorfo").as_deref(),
+            Some("Changeling Talisman")
+        );
+        assert_eq!(
+            translate_game_name_to_en("Patuá de Safira do Investigador").as_deref(),
+            Some("Sapphire Charm")
+        );
+        assert_eq!(
+            translate_game_name_to_en("Emaranhar").as_deref(),
+            Some("Entangle")
+        );
+        assert_eq!(
+            translate_game_name_to_en("Runa da Tempestade").as_deref(),
+            Some("Storm Rune")
+        );
+
+        // 2. 2-Handed vs 1-Handed detection + Bow Quiver exception
+        assert!(is_two_handed_weapon("Talismãs", "Talismã de Metamorfo"));
+        assert!(two_handed_locks_offhand("Talismãs", "Talismã de Metamorfo"));
+        assert!(is_two_handed_weapon("Staves", "Voltaic Staff"));
+        assert!(two_handed_locks_offhand("Staves", "Voltaic Staff"));
+        assert!(is_two_handed_weapon(
+            "Quarterstaves",
+            "Wrapped Quarterstaff"
+        ));
+        assert!(two_handed_locks_offhand(
+            "Quarterstaves",
+            "Wrapped Quarterstaff"
+        ));
+        assert!(is_two_handed_weapon("Crossbows", "Makeshift Crossbow"));
+        assert!(two_handed_locks_offhand("Crossbows", "Makeshift Crossbow"));
+        assert!(is_two_handed_weapon("Bows", "Shortbow"));
+        assert!(
+            !two_handed_locks_offhand("Bows", "Shortbow"),
+            "Bows are 2H but allow Quivers in Offhand"
+        );
+        assert!(!is_two_handed_weapon("Wands", "Bone Wand"));
+        assert!(!is_two_handed_weapon("Varinhas", "Varinha de Osso"));
+
+        // 3. Equipping 2H weapon in Weapon Set II clears stale Offhand2, while Bow preserves Quiver
+        let dir = tempdir().unwrap();
+        let paths = DiscoveredPaths {
+            snapshot_file_path: dir.path().join("live.json").to_string_lossy().to_string(),
+            ledger_file_path: dir.path().join("ledger.json").to_string_lossy().to_string(),
+            ai_config_path: dir.path().join("ai.json").to_string_lossy().to_string(),
+            eval_cache_path: dir.path().join("cache.json").to_string_lossy().to_string(),
+            skilltree_cache_path: dir.path().join("tree.json").to_string_lossy().to_string(),
+            os: "linux".to_string(),
+            ..Default::default()
+        };
+        let state = CoreState::new(
+            LiveCharacterSnapshot::default(),
+            paths,
+            "http://127.0.0.1:48721".to_string(),
+            "loopback".to_string(),
+        );
+        let app = build_router(state.clone());
+
+        // Set active weapon set = 2 via HTTP endpoint
+        let ws_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/capture/weapon-set")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"weapon_set":2}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ws_resp.status(), StatusCode::OK);
+        assert_eq!(state.runtime_status().await.active_weapon_set, 2);
+        assert!(state.runtime_status().await.english_game_names);
+
+        // Equip stale Focus into Offhand2, then capture 2H PT-BR Talisman -> routes to Weapon2,
+        // canonicalizes to English, and clears stale Offhand2!
+        {
+            let mut snap = state.snapshot.write().await;
+            snap.equipped_items.insert(
+                "Offhand2".to_string(),
+                EquippedItem {
+                    slot: GearSlot::Offhand2,
+                    item_class: "Foci".to_string(),
+                    rarity: ItemRarity::Rare,
+                    name: "Stale Focus".to_string(),
+                    base_type: "Twig Focus".to_string(),
+                    item_level: Some(15),
+                    quality: None,
+                    sockets: None,
+                    requirements: Vec::new(),
+                    implicits: Vec::new(),
+                    explicits: Vec::new(),
+                    runes_and_enchants: Vec::new(),
+                    raw_text: None,
+                    source: DataSource::Clipboard,
+                    captured_at: Utc::now() - Duration::seconds(60),
+                },
+            );
+        }
+        let talisman_clip = "Classe do Item: Talismãs\nRaridade: Raro\nRapture Rend\nTalismã de Metamorfo\n--------\nDano Físico: 18-33\n--------\nNível do Item: 15\n--------\nDano físico aumentado em 81%\n";
+        let cap_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/capture/clipboard")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "raw_text": talisman_clip,
+                            "mode": "equip"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cap_resp.status(), StatusCode::OK);
+        let snap_after_2h = state.snapshot.read().await.clone();
+        let w2 = snap_after_2h
+            .equipped_items
+            .get("Weapon2")
+            .expect("2H Talisman must land in Weapon2");
+        assert_eq!(w2.item_class, "Talismans");
+        assert_eq!(w2.base_type, "Changeling Talisman");
+        assert!(w2.is_two_handed() && w2.locks_offhand());
+        assert!(
+            !snap_after_2h.equipped_items.contains_key("Offhand2"),
+            "equipping 2H Talisman must clear stale Offhand2"
+        );
+
+        // 4. Two different Magic Sapphire Charms (same English name, DIFFERENT mods) fill Charm & Charm2 without overwriting!
+        let mut charm_a = parse_poe2_clipboard_item(
+            "Classe do Item: Patuás\nRaridade: Mágico\nPatuá de Safira do Investigador\n--------\nNível do Item: 18\n--------\n+25% à resistência a dano de frio\nDuração aumentada em 17%\n",
+            None,
+        )
+        .unwrap();
+        let mut charm_b = parse_poe2_clipboard_item(
+            "Classe do Item: Patuás\nRaridade: Mágico\nPatuá de Safira do Médico\n--------\nNível do Item: 18\n--------\n+25% à resistência a dano de frio\nRecupera 45 de Vida ao usar\n",
+            None,
+        )
+        .unwrap();
+        canonicalize_equipped_item_to_english(&mut charm_a);
+        canonicalize_equipped_item_to_english(&mut charm_b);
+        assert_eq!(charm_a.name, "Sapphire Charm");
+        assert_eq!(charm_b.name, "Sapphire Charm");
+
+        let mut charm_snap = LiveCharacterSnapshot::default();
+        assert_eq!(
+            CoreState::place_equipped_item(&mut charm_snap, charm_a.clone(), None),
+            "Charm"
+        );
+        assert_eq!(
+            CoreState::place_equipped_item(&mut charm_snap, charm_b.clone(), None),
+            "Charm2"
+        );
+        // Re-copying charm_a refreshes Charm in-place instead of overwriting Charm2 or spawning Charm3
+        assert_eq!(
+            CoreState::place_equipped_item(&mut charm_snap, charm_a, None),
+            "Charm"
+        );
+        assert!(!charm_snap.equipped_items.contains_key("Charm3"));
+
+        // 5. Multi-Ring LRU: updating Ring1 then Ring2 replaces oldest first (never clobbers freshly copied ring)
+        let mut ring_snap = LiveCharacterSnapshot::default();
+        let make_ring = |name: &str, age_secs: i64| EquippedItem {
+            slot: GearSlot::Ring1,
+            item_class: "Rings".to_string(),
+            rarity: ItemRarity::Rare,
+            name: name.to_string(),
+            base_type: "Ruby Ring".to_string(),
+            item_level: Some(30),
+            quality: None,
+            sockets: None,
+            requirements: Vec::new(),
+            implicits: Vec::new(),
+            explicits: vec![format!("+{age_secs} Life")],
+            runes_and_enchants: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: Utc::now() - Duration::seconds(age_secs),
+        };
+        ring_snap
+            .equipped_items
+            .insert("Ring1".to_string(), make_ring("Old Ring 1", 600));
+        ring_snap
+            .equipped_items
+            .insert("Ring2".to_string(), make_ring("Old Ring 2", 400));
+        assert_eq!(
+            CoreState::place_equipped_item(&mut ring_snap, make_ring("New Ring A", 0), None),
+            "Ring1"
+        );
+        assert_eq!(
+            CoreState::place_equipped_item(&mut ring_snap, make_ring("New Ring B", 0), None),
+            "Ring2"
+        );
+        assert_eq!(ring_snap.equipped_items["Ring1"].name, "New Ring A");
+        assert_eq!(ring_snap.equipped_items["Ring2"].name, "New Ring B");
+
+        // 6. Strict connected passive frontier: rejects 27-hop Spring Forest (`flasks7`),
+        //    computes exact `estimated_unspent_points`, and exposes 1-hop connected nodes + path_ids!
+        let tree = SkillTreeGraph::load_bundled();
+        let mut passive_snap = LiveCharacterSnapshot::default();
+        passive_snap.character.level = Some(31);
+        passive_snap.character.quest_passive_rewards = 2;
+        passive_snap.character.class_or_ascendancy = Some("Oráculo".to_string());
+        for (id, name, asc) in [
+            ("AscendancyDruid1Notable7", "The Lesser Harm", true),
+            ("physical62", "Unbound Growth", false),
+            ("physical67", "Return to Nature", false),
+        ] {
+            passive_snap.allocated_passives.insert(
+                id.to_string(),
+                PassiveNodeEntry {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    is_ascendancy: asc,
+                    allocated_at: None,
+                },
+            );
+        }
+        let frontier = tree.compute_frontier(&passive_snap, &[], MAX_NEXT_MAIN_HOPS, 4);
+        assert_eq!(frontier.main_allocated_count, 2);
+        assert_eq!(frontier.ascendancy_allocated_count, 1);
+        assert_eq!(frontier.estimated_unspent_points, 30); // (31-1) + 2 - 2
+        assert!(
+            !frontier.adjacent_1_hop_main.is_empty(),
+            "must expose exact 1-hop adjacent clickable nodes"
+        );
+        assert!(frontier.reachable_main.iter().all(|n| n.hop_cost >= 1
+            && n.hop_cost <= MAX_NEXT_MAIN_HOPS
+            && !n.path_ids.is_empty()));
+
+        // flasks7 ("Spring Forest") is far across the tree -> MUST be rejected!
+        let far_flask = PassiveRecommendation {
+            id: "flasks7".to_string(),
+            name_pt: "Floresta Primaveril".to_string(),
+            name_en: "Spring Forest".to_string(),
+            kind: "notable".to_string(),
+            reason: "Too far across the tree".to_string(),
+            priority: 1,
+            completed: false,
+            hop_cost: None,
+            path_steps: Vec::new(),
+            path_ids: Vec::new(),
+            stats: Vec::new(),
+        };
+        assert!(tree.roadmap_needs_cleanup(std::slice::from_ref(&far_flask), &passive_snap, &[]));
+        let validated = tree.validate_recommendations(vec![far_flask], &passive_snap, &[], 4);
+        assert!(!validated.iter().any(|r| r.id == "flasks7"));
+        assert!(validated.iter().all(|r| {
+            r.hop_cost.is_some_and(|h| h <= MAX_NEXT_MAIN_HOPS)
+                && !r.path_steps.is_empty()
+                && !r.path_ids.is_empty()
+        }));
+
+        // 7. Sequential Ctrl+C Skill Gem -> Support Gems auto-links into snapshot.skill_groups!
+        let entangle_clip = "Classe do Item: Gemas de Habilidade\nRaridade: Gema\nEmaranhar\n--------\nNível: 8\nQualidade: +10%\n--------\nCausa dano físico em área\n";
+        let supp_clip = "Classe do Item: Gemas de Reforço\nRaridade: Gema\nCargas Intensificadas\n--------\nNível: 1\n--------\nReforça qualquer habilidade\n";
+        let r_skill = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/capture/clipboard")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "raw_text": entangle_clip, "mode": "equip" })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_skill.status(), StatusCode::OK);
+
+        let r_supp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/capture/clipboard")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "raw_text": supp_clip, "mode": "equip" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_supp.status(), StatusCode::OK);
+
+        let snap_skills = state.snapshot.read().await.clone();
+        assert_eq!(snap_skills.skill_groups.len(), 1);
+        assert_eq!(snap_skills.skill_groups[0].active_gem, "Entangle");
+        assert_eq!(snap_skills.skill_groups[0].level, Some(8));
+        assert_eq!(
+            snap_skills.skill_groups[0].supports,
+            vec!["Heightened Charges".to_string()]
+        );
+
+        // Quick manual level bump (+1) via POST /api/skills/group preserves linked supports
+        let r_bump = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/skills/group")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"active_gem":"Entangle","level":9}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_bump.status(), StatusCode::OK);
+        let snap_bumped = state.snapshot.read().await.clone();
+        assert_eq!(snap_bumped.skill_groups[0].level, Some(9));
+        assert_eq!(
+            snap_bumped.skill_groups[0].supports,
+            vec!["Heightened Charges".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn round1_review_fixes_canonical_skills_2h_bow_cache_triage_and_stash_sync() {
+        use crate::api::CoreEvent;
+        use crate::eval_cache::compute_eval_fingerprint;
+        use crate::ledger::{push_triage_drop, DropVerdict, EvaluatedDrop};
+        use crate::models::{CapturedStashItem, DataSource, EquippedItem, GemLinkGroup};
+        use crate::stash::{
+            reconcile_stash_with_snapshot, StashAlertKind, StashDrawer, StashStackItem,
+        };
+        use chrono::Utc;
+
+        let dir = tempdir().unwrap();
+        let paths = DiscoveredPaths {
+            snapshot_file_path: dir.path().join("live.json").to_string_lossy().to_string(),
+            ledger_file_path: dir.path().join("ledger.json").to_string_lossy().to_string(),
+            ai_config_path: dir.path().join("ai.json").to_string_lossy().to_string(),
+            eval_cache_path: dir.path().join("cache.json").to_string_lossy().to_string(),
+            skilltree_cache_path: dir.path().join("tree.json").to_string_lossy().to_string(),
+            os: "linux".to_string(),
+            ..Default::default()
+        };
+        let mut init_snap = LiveCharacterSnapshot::default();
+        init_snap.character.character_name = Some("JoaoPster".to_string());
+        // Pre-v0.7 PT-BR skill group stored with PT-BR support
+        init_snap.skill_groups.push(GemLinkGroup {
+            slot: "active".to_string(),
+            active_gem: "Emaranhar".to_string(),
+            level: Some(8),
+            quality: Some(10),
+            enabled: true,
+            supports: vec!["Cargas Intensificadas".to_string()],
+            source: DataSource::Clipboard,
+        });
+        let state = CoreState::new(
+            init_snap,
+            paths,
+            "http://127.0.0.1:48721".to_string(),
+            "loopback".to_string(),
+        );
+        let app = build_router(state.clone());
+
+        // Finding 1: Updating PT-BR skill group with english_game_names=true merges in place without duplicating or dropping supports
+        let r_upsert = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/skills/group")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"active_gem":"Emaranhar","level":9}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_upsert.status(), StatusCode::OK);
+        {
+            let snap = state.snapshot.read().await;
+            assert_eq!(snap.skill_groups.len(), 1);
+            assert_eq!(snap.skill_groups[0].active_gem, "Entangle");
+            assert_eq!(snap.skill_groups[0].level, Some(9));
+            assert_eq!(
+                snap.skill_groups[0].supports,
+                vec!["Cargas Intensificadas".to_string()]
+            );
+        }
+
+        // Capturing canonical English support "Heightened Charges" deduplicates against existing PT-BR "Cargas Intensificadas"
+        let supp_en = "Item Class: Support Gems\nRarity: Gem\nHeightened Charges\n--------\nLevel: 1\n--------\nSupports skills\n";
+        let r_dup_supp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/capture/clipboard")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "raw_text": supp_en, "mode": "equip" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_dup_supp.status(), StatusCode::OK);
+        assert_eq!(
+            state.snapshot.read().await.skill_groups[0].supports.len(),
+            1
+        );
+
+        // Finding 6: Capture with GearSlot override ("Weapon1") must NOT fail support linking;
+        // capture with "Skill:<name>" override must link explicitly to that skill; empty "Skill:" -> 422.
+        let thunder_clip = "Item Class: Skill Gems\nRarity: Gem\nThunderstorm\n--------\nLevel: 7\n--------\nLightning spell\n";
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/capture/clipboard")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "raw_text": thunder_clip, "mode": "equip" })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // Active skill is now Thunderstorm. Paste Brutality with slot_override="Weapon1" -> links to Thunderstorm!
+        let brutality_clip = "Item Class: Support Gems\nRarity: Gem\nBrutality\n--------\nLevel: 1\n--------\nSupports skills\n";
+        let r_wpn_ov = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/capture/clipboard")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "raw_text": brutality_clip,
+                            "slot_override": "Weapon1",
+                            "mode": "equip"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_wpn_ov.status(), StatusCode::OK);
+        {
+            let snap = state.snapshot.read().await;
+            let thunder = snap
+                .skill_groups
+                .iter()
+                .find(|g| g.active_gem == "Thunderstorm")
+                .unwrap();
+            assert!(thunder.supports.iter().any(|s| s == "Brutality"));
+        }
+
+        // Paste Inspiration with explicit slot_override="Skill:Emaranhar" -> links specifically to Entangle!
+        let insp_clip = "Item Class: Support Gems\nRarity: Gem\nInspiration\n--------\nLevel: 1\n--------\nSupports skills\n";
+        let r_skill_ov = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/capture/clipboard")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "raw_text": insp_clip,
+                            "slot_override": "Skill:Emaranhar",
+                            "mode": "equip"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_skill_ov.status(), StatusCode::OK);
+        {
+            let snap = state.snapshot.read().await;
+            let entangle = snap
+                .skill_groups
+                .iter()
+                .find(|g| g.active_gem == "Entangle")
+                .unwrap();
+            assert!(entangle.supports.iter().any(|s| s == "Inspiration"));
+        }
+
+        // Empty "Skill:" override returns 422
+        let r_empty_skill_ov = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/capture/clipboard")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "raw_text": insp_clip,
+                            "slot_override": "Skill:   ",
+                            "mode": "equip"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_empty_skill_ov.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Deleting via PT-BR name removes canonical EN group and clears active_skill_group
+        *state.active_skill_group.write().await = Some("Entangle".to_string());
+        let r_del = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/skills/group/Emaranhar")
+                    .header("host", "127.0.0.1:48721")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_del.status(), StatusCode::OK);
+        assert!(!state
+            .snapshot
+            .read()
+            .await
+            .skill_groups
+            .iter()
+            .any(|g| g.active_gem == "Entangle"));
+        assert!(state.active_skill_group.read().await.is_none());
+
+        // Finding 2 & 3: Bow+Quiver vs 2H vs Offhand compatibility and summarize_gear_stats empty_core_slots
+        let make_eq = |slot: GearSlot, cls: &str, name: &str, base: &str| EquippedItem {
+            slot,
+            item_class: cls.to_string(),
+            rarity: ItemRarity::Rare,
+            name: name.to_string(),
+            base_type: base.to_string(),
+            item_level: Some(30),
+            quality: None,
+            sockets: None,
+            requirements: Vec::new(),
+            implicits: Vec::new(),
+            explicits: Vec::new(),
+            runes_and_enchants: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: Utc::now(),
+        };
+        let mut eq_snap = LiveCharacterSnapshot::default();
+        let focus = make_eq(GearSlot::Offhand1, "Foci", "Bone Orb", "Twig Focus");
+        let quiver_pt = make_eq(
+            GearSlot::Offhand1,
+            "Aljavas",
+            "Aljava Veloz",
+            "Aljava Larga",
+        );
+        let bow = make_eq(GearSlot::Weapon1, "Bows", "Wind Bow", "Shortbow");
+        let staff = make_eq(GearSlot::Weapon1, "Staves", "Ash Staff", "Voltaic Staff");
+        let wand = make_eq(GearSlot::Weapon1, "Wands", "Spark Wand", "Bone Wand");
+
+        // Equip Focus, then equip Bow -> stale Focus MUST be cleared!
+        CoreState::place_equipped_item(&mut eq_snap, focus.clone(), None);
+        assert!(eq_snap.equipped_items.contains_key("Offhand1"));
+        CoreState::place_equipped_item(&mut eq_snap, bow.clone(), None);
+        assert!(eq_snap.equipped_items.contains_key("Weapon1"));
+        assert!(
+            !eq_snap.equipped_items.contains_key("Offhand1"),
+            "equipping Bow must clear stale Focus"
+        );
+        // Bow does NOT lock offhand -> summarize_gear_stats still reports missing Offhand1 (Quiver)
+        assert!(summarize_gear_stats(&eq_snap)
+            .empty_core_slots
+            .iter()
+            .any(|s| s == "Offhand1"));
+
+        // Equip Quiver while Bow is equipped -> BOTH remain equipped!
+        CoreState::place_equipped_item(&mut eq_snap, quiver_pt.clone(), None);
+        assert!(eq_snap.equipped_items.contains_key("Weapon1"));
+        assert!(eq_snap.equipped_items.contains_key("Offhand1"));
+
+        // Re-equipping Bow preserves PT-BR Quiver!
+        CoreState::place_equipped_item(&mut eq_snap, bow.clone(), None);
+        assert!(eq_snap.equipped_items.contains_key("Offhand1"));
+
+        // Equipping Focus while Bow is equipped -> incompatible Bow MUST be cleared!
+        CoreState::place_equipped_item(&mut eq_snap, focus.clone(), None);
+        assert!(!eq_snap.equipped_items.contains_key("Weapon1"));
+        assert!(eq_snap.equipped_items.contains_key("Offhand1"));
+
+        // Equipping 2H Staff clears Focus AND summarize_gear_stats omits Offhand1 from empty_core_slots
+        CoreState::place_equipped_item(&mut eq_snap, staff.clone(), None);
+        assert!(eq_snap.equipped_items.contains_key("Weapon1"));
+        assert!(!eq_snap.equipped_items.contains_key("Offhand1"));
+        assert!(
+            !summarize_gear_stats(&eq_snap)
+                .empty_core_slots
+                .iter()
+                .any(|s| s == "Offhand1"),
+            "2H weapon locking offhand must not inject false empty Offhand1"
+        );
+
+        // Equipping Quiver while 2H Staff is equipped clears Staff
+        CoreState::place_equipped_item(&mut eq_snap, quiver_pt, None);
+        assert!(!eq_snap.equipped_items.contains_key("Weapon1"));
+        assert!(eq_snap.equipped_items.contains_key("Offhand1"));
+
+        // Equipping 2H Staff then Focus clears Staff; equipping 1H Wand + Focus keeps both
+        CoreState::place_equipped_item(&mut eq_snap, staff, None);
+        CoreState::place_equipped_item(&mut eq_snap, focus.clone(), None);
+        assert!(!eq_snap.equipped_items.contains_key("Weapon1"));
+        CoreState::place_equipped_item(&mut eq_snap, wand, None);
+        assert!(eq_snap.equipped_items.contains_key("Weapon1"));
+        assert!(eq_snap.equipped_items.contains_key("Offhand1"));
+
+        // Finding 4: compute_eval_fingerprint invalidates on skill_groups changes and is order-independent
+        let cand = CapturedStashItem {
+            id: "cand-1".to_string(),
+            category: "equipment".to_string(),
+            slot: GearSlot::Boots,
+            item_class: "Boots".to_string(),
+            rarity: ItemRarity::Rare,
+            name: "Fast Boots".to_string(),
+            base_type: "Rawhide Boots".to_string(),
+            item_level: Some(30),
+            quality: None,
+            sockets: None,
+            requirements: Vec::new(),
+            implicits: Vec::new(),
+            explicits: vec!["+20% Movement Speed".to_string()],
+            runes_and_enchants: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: Utc::now(),
+        };
+        let ledger_fp = CharacterLedger::new("JoaoPster");
+        let mut fp_snap = LiveCharacterSnapshot::default();
+        let fp0 = compute_eval_fingerprint(&cand, &fp_snap, &ledger_fp, "en", true);
+        fp_snap.skill_groups.push(GemLinkGroup {
+            slot: "active".to_string(),
+            active_gem: "Entangle".to_string(),
+            level: Some(8),
+            quality: None,
+            enabled: true,
+            supports: vec!["Brutality".to_string(), "Inspiration".to_string()],
+            source: DataSource::Clipboard,
+        });
+        let fp1 = compute_eval_fingerprint(&cand, &fp_snap, &ledger_fp, "en", true);
+        assert_ne!(fp0, fp1, "adding a skill group must invalidate eval cache");
+        // Reordering supports keeps same fingerprint
+        fp_snap.skill_groups[0].supports.reverse();
+        let fp1_reordered = compute_eval_fingerprint(&cand, &fp_snap, &ledger_fp, "en", true);
+        assert_eq!(fp1, fp1_reordered);
+        // Changing skill level invalidates fingerprint
+        fp_snap.skill_groups[0].level = Some(9);
+        let fp2 = compute_eval_fingerprint(&cand, &fp_snap, &ledger_fp, "en", true);
+        assert_ne!(fp1, fp2, "changing skill level must invalidate eval cache");
+        // Removing a support invalidates fingerprint
+        fp_snap.skill_groups[0].supports.pop();
+        let fp3 = compute_eval_fingerprint(&cand, &fp_snap, &ledger_fp, "en", true);
+        assert_ne!(fp2, fp3, "changing supports must invalidate eval cache");
+
+        // Finding 5: Equipping an evaluated Skill/Support Gem from Drop Triage links skill_groups & emits StatusUpdated
+        let mut ev_rx = state.subscribe_events();
+        let now = Utc::now();
+        {
+            let mut store = state.ledger_store.write().await;
+            let ledger = store.get_or_create_mut("JoaoPster");
+            push_triage_drop(
+                ledger,
+                EvaluatedDrop {
+                    id: "ev-gem-active".to_string(),
+                    item: CapturedStashItem {
+                        id: "gem-volcano".to_string(),
+                        category: "gem".to_string(),
+                        slot: GearSlot::Unknown,
+                        item_class: "Gemas de Habilidade".to_string(),
+                        rarity: ItemRarity::Gem,
+                        name: "Vulcão".to_string(),
+                        base_type: "Gemas de Habilidade".to_string(),
+                        item_level: Some(11),
+                        quality: Some(5),
+                        sockets: None,
+                        requirements: Vec::new(),
+                        implicits: vec!["Spell".to_string()],
+                        explicits: Vec::new(),
+                        runes_and_enchants: Vec::new(),
+                        raw_text: None,
+                        source: DataSource::Clipboard,
+                        captured_at: now,
+                    },
+                    verdict: DropVerdict::Upgrade,
+                    score: 85,
+                    headline: "Good skill".to_string(),
+                    comparison: Vec::new(),
+                    reasoning: "Upgrade".to_string(),
+                    equipped_item_name: None,
+                    evaluated_by: "Test".to_string(),
+                    evaluated_at: now,
+                    from_cache: false,
+                    stash_tag: None,
+                    required_level: None,
+                    audit_action: None,
+                    audit_note: None,
+                },
+            );
+            push_triage_drop(
+                ledger,
+                EvaluatedDrop {
+                    id: "ev-gem-support".to_string(),
+                    item: CapturedStashItem {
+                        id: "gem-persist".to_string(),
+                        category: "gem".to_string(),
+                        slot: GearSlot::Unknown,
+                        item_class: "Gemas de Reforço".to_string(),
+                        rarity: ItemRarity::Gem,
+                        name: "Persistência".to_string(),
+                        base_type: "Gemas de Reforço".to_string(),
+                        item_level: Some(1),
+                        quality: None,
+                        sockets: None,
+                        requirements: Vec::new(),
+                        implicits: Vec::new(),
+                        explicits: Vec::new(),
+                        runes_and_enchants: Vec::new(),
+                        raw_text: None,
+                        source: DataSource::Clipboard,
+                        captured_at: now,
+                    },
+                    verdict: DropVerdict::Upgrade,
+                    score: 80,
+                    headline: "Good support".to_string(),
+                    comparison: Vec::new(),
+                    reasoning: "Links nicely".to_string(),
+                    equipped_item_name: None,
+                    evaluated_by: "Test".to_string(),
+                    evaluated_at: now,
+                    from_cache: false,
+                    stash_tag: None,
+                    required_level: None,
+                    audit_action: None,
+                    audit_note: None,
+                },
+            );
+        }
+        let r_eq_act = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ledger/triage/ev-gem-active/equip")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_eq_act.status(), StatusCode::OK);
+        assert_eq!(
+            state.active_skill_group.read().await.as_deref(),
+            Some("Volcano")
+        );
+        let mut saw_status_update = false;
+        while let Ok(ev) = ev_rx.try_recv() {
+            if matches!(ev, CoreEvent::StatusUpdated(st) if st.active_skill_group.as_deref() == Some("Volcano"))
+            {
+                saw_status_update = true;
+            }
+        }
+        assert!(
+            saw_status_update,
+            "equipping triage gem must emit StatusUpdated with new active_skill_group"
+        );
+
+        let r_eq_sup = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ledger/triage/ev-gem-support/equip")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_eq_sup.status(), StatusCode::OK);
+        {
+            let snap = state.snapshot.read().await;
+            let volcano = snap
+                .skill_groups
+                .iter()
+                .find(|g| g.active_gem == "Volcano")
+                .expect("Volcano skill group must exist after equipping triage gem");
+            assert_eq!(volcano.level, Some(11));
+            assert!(
+                volcano.supports.iter().any(|s| s == "Persistence"),
+                "Persistence support must auto-link to Volcano"
+            );
+        }
+
+        // Finding 7: Lowering or deleting skill groups updates UncutGemReady alerts accurately
+        let mut stash_ledger = CharacterLedger::new("JoaoPster");
+        stash_ledger.smart_stash.items.push(StashStackItem {
+            id: "gem:uncut-skill:9".to_string(),
+            drawer: StashDrawer::Gems,
+            name: "Uncut Skill Gem".to_string(),
+            canonical_en: "Uncut Skill Gem".to_string(),
+            kind: "uncut_skill".to_string(),
+            quantity: 1,
+            level: Some(9),
+            effect: String::new(),
+            mods: Vec::new(),
+            stash_tag: None,
+            source: DataSource::Clipboard,
+            updated_at: Utc::now(),
+        });
+        // Volcano is Lv 11 (> 9) -> no UncutGemReady alert
+        {
+            let snap = state.snapshot.read().await.clone();
+            reconcile_stash_with_snapshot(&mut stash_ledger, &snap, "en", true, None);
+            assert!(
+                !stash_ledger
+                    .smart_stash
+                    .alerts
+                    .iter()
+                    .any(|a| a.kind == StashAlertKind::UncutGemReady),
+                "Lv 11 active skill should suppress Lv 9 uncut alert"
+            );
+        }
+        // Lower Volcano to Lv 8 via POST /api/skills/group -> Thunderstorm is Lv 7, Volcano is Lv 8 (< 9) -> UncutGemReady MUST appear!
+        let r_lower = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/skills/group")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"active_gem":"Volcano","level":8}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_lower.status(), StatusCode::OK);
+        {
+            let snap = state.snapshot.read().await.clone();
+            reconcile_stash_with_snapshot(&mut stash_ledger, &snap, "en", true, None);
+            assert!(
+                stash_ledger
+                    .smart_stash
+                    .alerts
+                    .iter()
+                    .any(|a| a.kind == StashAlertKind::UncutGemReady),
+                "lowering skill group level below stashed uncut gem must surface UncutGemReady"
+            );
+        }
+        // Raise Volcano back to Lv 11, then delete both skill groups -> captured_gems must NOT retain stale Lv 11 Volcano
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/skills/group")
+                    .header("host", "127.0.0.1:48721")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"active_gem":"Volcano","level":11}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        for skill_name in ["Volcano", "Thunderstorm"] {
+            let r_rm = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("DELETE")
+                        .uri(format!("/api/skills/group/{skill_name}"))
+                        .header("host", "127.0.0.1:48721")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r_rm.status(), StatusCode::OK);
+        }
+        {
+            let snap = state.snapshot.read().await.clone();
+            assert!(snap.skill_groups.is_empty());
+            reconcile_stash_with_snapshot(&mut stash_ledger, &snap, "en", true, None);
+            assert!(
+                stash_ledger
+                    .smart_stash
+                    .alerts
+                    .iter()
+                    .any(|a| a.kind == StashAlertKind::UncutGemReady),
+                "deleting all skill groups must not leave stale high-level captured_gems suppressing UncutGemReady"
+            );
+        }
+    }
+
+    #[test]
+    fn eval_cache_preserves_ai_resolved_english_names_on_hit_and_defaults_for_legacy() {
+        use crate::eval_cache::{load_eval_cache, save_eval_cache_atomic, EvalLruCache};
+        use crate::ledger::{DropVerdict, EvaluatedDrop};
+        use crate::models::{CapturedStashItem, DataSource};
+        use chrono::Utc;
+
+        let dir = tempdir().unwrap();
+        let cache_path = dir.path().join("eval-cache.json");
+
+        let pt_item = CapturedStashItem {
+            id: "pt-1".to_string(),
+            category: "equipment".to_string(),
+            slot: GearSlot::Belt,
+            item_class: "Belts".to_string(),
+            rarity: ItemRarity::Unique,
+            name: "Engenhosidade".to_string(),
+            base_type: "Cinto Utilitário".to_string(),
+            item_level: Some(72),
+            quality: None,
+            sockets: None,
+            requirements: Vec::new(),
+            implicits: Vec::new(),
+            explicits: vec!["50% increased bonuses gained from Equipped Rings".to_string()],
+            runes_and_enchants: Vec::new(),
+            raw_text: None,
+            source: DataSource::Clipboard,
+            captured_at: Utc::now(),
+        };
+
+        let mut resolved_item = pt_item.clone();
+        resolved_item.name = "Ingenuity".to_string();
+        resolved_item.base_type = "Utility Belt".to_string();
+
+        let eval = EvaluatedDrop {
+            id: "eval-en".to_string(),
+            item: resolved_item,
+            verdict: DropVerdict::Upgrade,
+            score: 96,
+            headline: "Massive upgrade: Ingenuity".to_string(),
+            comparison: vec!["Huge ring scaling".to_string()],
+            reasoning: "Ingenuity dramatically boosts equipped ring stats.".to_string(),
+            equipped_item_name: None,
+            evaluated_by: "Test".to_string(),
+            evaluated_at: Utc::now(),
+            from_cache: false,
+            stash_tag: None,
+            required_level: None,
+            audit_action: None,
+            audit_note: None,
+        };
+
+        let mut cache = EvalLruCache::default();
+        cache.put("fp-ingenuity".to_string(), &eval);
+        save_eval_cache_atomic(&cache_path, &cache).unwrap();
+
+        let mut reloaded = load_eval_cache(&cache_path);
+        let hit = reloaded
+            .get("fp-ingenuity", &pt_item)
+            .expect("cached Ingenuity must hit");
+        assert!(hit.from_cache);
+        assert_eq!(hit.item.name, "Ingenuity");
+        assert_eq!(hit.item.base_type, "Utility Belt");
+
+        // Legacy cache entry without resolved_name / resolved_base_type still deserializes cleanly
+        let legacy_json = serde_json::json!({
+            "schema_version": 1,
+            "entries": [{
+                "fingerprint": "fp-legacy",
+                "verdict": "KEEP",
+                "score": 60,
+                "headline": "Legacy cached verdict",
+                "comparison": [],
+                "reasoning": "Legacy reasoning",
+                "equipped_item_name": null,
+                "evaluated_by": "Test",
+                "cached_at": Utc::now(),
+                "last_used_at": Utc::now(),
+                "hits": 0
+            }],
+            "total_hits": 0
+        });
+        let mut legacy_cache: EvalLruCache = serde_json::from_value(legacy_json).unwrap();
+        let legacy_hit = legacy_cache
+            .get("fp-legacy", &pt_item)
+            .expect("legacy cache entry must hit");
+        assert_eq!(legacy_hit.item.name, "Engenhosidade");
+        assert_eq!(legacy_hit.item.base_type, "Cinto Utilitário");
+    }
+
+    #[tokio::test]
+    async fn roadmap_needs_cleanup_detects_stale_hops_paths_order_and_oauth_passives() {
+        use crate::api::CoreState;
+        use crate::ledger::PassiveRecommendation;
+        use crate::models::{DiscoveredPaths, LiveCharacterSnapshot};
+        use crate::skilltree::SkillTreeGraph;
+
+        let tree = SkillTreeGraph::load_bundled();
+        let main_node = tree.get_by_id("physical67").expect("physical67 exists");
+        let asc_node = tree
+            .get_by_id("AscendancyDruid1Notable7")
+            .expect("AscendancyDruid1Notable7 exists");
+
+        let mut snap = LiveCharacterSnapshot::default();
+        snap.character.character_name = Some("OAuthOracle".to_string());
+        snap.character.class_or_ascendancy = Some("Oracle".to_string());
+        // Populate ONLY oauth_passive_hashes (allocated_passives intentionally empty!)
+        snap.oauth_passive_hashes = vec![
+            main_node.h.parse::<u64>().unwrap(),
+            asc_node.h.parse::<u64>().unwrap(),
+        ];
+
+        let baseline = tree.validate_recommendations(Vec::new(), &snap, &[], 4);
+        assert!(
+            baseline.iter().any(|r| r.kind != "ascendancy")
+                && baseline.iter().any(|r| r.kind == "ascendancy"),
+            "baseline must contain both Main Tree and Ascendancy reachable targets"
+        );
+        assert!(
+            !tree.roadmap_needs_cleanup(&baseline, &snap, &[]),
+            "freshly validated roadmap must not need cleanup"
+        );
+
+        // 1. Stale hop_cost triggers cleanup
+        let mut stale_hops = baseline.clone();
+        stale_hops[0].hop_cost = stale_hops[0].hop_cost.map(|h| h + 2);
+        assert!(
+            tree.roadmap_needs_cleanup(&stale_hops, &snap, &[]),
+            "stale hop_cost must trigger cleanup"
+        );
+
+        // 2. Stale path_steps / path_ids triggers cleanup
+        let mut stale_steps = baseline.clone();
+        stale_steps[0].path_steps = vec!["Already Allocated First Click".to_string()];
+        assert!(
+            tree.roadmap_needs_cleanup(&stale_steps, &snap, &[]),
+            "stale path_steps must trigger cleanup"
+        );
+        let mut stale_ids = baseline.clone();
+        stale_ids[0].path_ids = vec!["stale_node_id".to_string()];
+        assert!(
+            tree.roadmap_needs_cleanup(&stale_ids, &snap, &[]),
+            "stale path_ids must trigger cleanup"
+        );
+
+        // 3. Ascendancy-first ordering triggers cleanup
+        let mut asc_first: Vec<PassiveRecommendation> = baseline.clone();
+        let asc_pos = asc_first
+            .iter()
+            .position(|r| r.kind == "ascendancy")
+            .expect("ascendancy node present");
+        let asc_entry = asc_first.remove(asc_pos);
+        asc_first.insert(0, asc_entry);
+        assert!(
+            tree.roadmap_needs_cleanup(&asc_first, &snap, &[]),
+            "Ascendancy-before-Main-Tree ordering must trigger cleanup"
+        );
+
+        // 4. active_ledger() runs cleanup when only oauth_passive_hashes is populated
+        let dir = tempdir().unwrap();
+        let paths = DiscoveredPaths {
+            snapshot_file_path: dir.path().join("snapshot.json").to_string_lossy().into(),
+            ledger_file_path: dir.path().join("ledger.json").to_string_lossy().into(),
+            ai_config_path: dir.path().join("ai-config.json").to_string_lossy().into(),
+            eval_cache_path: dir.path().join("eval-cache.json").to_string_lossy().into(),
+            ..Default::default()
+        };
+        let state = CoreState::new(
+            snap.clone(),
+            paths,
+            "http://127.0.0.1:48721".to_string(),
+            "localhost".to_string(),
+        );
+        {
+            let key = LedgerStore::active_key_for_snapshot(&snap);
+            let mut store = state.ledger_store.write().await;
+            let ledger = store.get_or_create_mut(&key);
+            ledger.passive_roadmap = asc_first;
+        }
+        let cleaned_ledger = state.active_ledger().await;
+        assert!(
+            !cleaned_ledger.passive_roadmap.is_empty(),
+            "active_ledger must preserve cleaned roadmap"
+        );
+        assert_ne!(
+            cleaned_ledger.passive_roadmap[0].kind, "ascendancy",
+            "active_ledger with oauth_passive_hashes must re-sort Main Tree before Ascendancy"
+        );
+        assert!(
+            !tree.roadmap_needs_cleanup(&cleaned_ledger.passive_roadmap, &snap, &[]),
+            "cleaned roadmap returned by active_ledger must pass roadmap_needs_cleanup"
+        );
+    }
+
+    #[test]
+    fn validate_recommendations_preserves_ascendancy_option_when_five_or_more_main_notables_reachable(
+    ) {
+        use crate::models::{LiveCharacterSnapshot, PassiveNodeEntry};
+        use crate::skilltree::{SkillTreeGraph, MAX_NEXT_ASC_HOPS, MAX_NEXT_MAIN_HOPS};
+
+        let tree = SkillTreeGraph::load_bundled();
+        let asc_node = tree
+            .get_by_id("AscendancyDruid1Notable7")
+            .expect("AscendancyDruid1Notable7 exists");
+
+        // Allocate several main-tree nodes so >= 5 Main Tree notables are reachable within MAX_NEXT_MAIN_HOPS
+        let mut snap = LiveCharacterSnapshot::default();
+        snap.character.class_or_ascendancy = Some("Oracle".to_string());
+        for pid in ["physical62", "physical67"] {
+            let n = tree.get_by_id(pid).expect("main node exists");
+            snap.allocated_passives.insert(
+                n.id.clone(),
+                PassiveNodeEntry {
+                    id: n.id.clone(),
+                    name: n.n.clone(),
+                    is_ascendancy: false,
+                    allocated_at: None,
+                },
+            );
+        }
+        snap.allocated_passives.insert(
+            asc_node.id.clone(),
+            PassiveNodeEntry {
+                id: asc_node.id.clone(),
+                name: asc_node.n.clone(),
+                is_ascendancy: true,
+                allocated_at: None,
+            },
+        );
+
+        let frontier = tree.compute_frontier(&snap, &[], MAX_NEXT_MAIN_HOPS, MAX_NEXT_ASC_HOPS);
+        assert!(
+            frontier.reachable_main.len() >= 5,
+            "test precondition: expected >= 5 reachable main notables, got {}",
+            frontier.reachable_main.len()
+        );
+        assert!(
+            !frontier.reachable_ascendancy.is_empty(),
+            "test precondition: expected >= 1 reachable ascendancy notable"
+        );
+
+        // Post-ascendancy with empty raw recommendations and fallback_fill_to = 5:
+        // Loop 1 must stop at target_main_min (4), preserving 1 slot for a nearby Ascendancy Trial option.
+        let validated = tree.validate_recommendations(Vec::new(), &snap, &[], 5);
+        assert_eq!(validated.len(), 5);
+        let main_count = validated.iter().filter(|r| r.kind != "ascendancy").count();
+        let asc_count = validated.iter().filter(|r| r.kind == "ascendancy").count();
+        assert_eq!(main_count, 4, "expected 4 Main Tree targets");
+        assert_eq!(asc_count, 1, "expected 1 Ascendancy Trial target preserved");
+        assert_eq!(
+            validated.last().map(|r| r.kind.as_str()),
+            Some("ascendancy"),
+            "Ascendancy target must be ordered after Main Tree targets"
+        );
+
+        // Pre-ascendancy (no ascendancy selected) with >= 5 reachable main notables:
+        // Loop 2 falls through to chained reachable_main and fills all 5 slots with Main Tree targets.
+        let mut pre_asc = snap.clone();
+        pre_asc.character.class_or_ascendancy = Some("Druid".to_string());
+        pre_asc.allocated_passives.remove(&asc_node.id);
+        let pre_validated = tree.validate_recommendations(Vec::new(), &pre_asc, &[], 5);
+        assert_eq!(pre_validated.len(), 5);
+        assert!(
+            pre_validated.iter().all(|r| r.kind != "ascendancy"),
+            "pre-ascendancy fallback must fill all 5 slots with Main Tree targets"
+        );
     }
 }

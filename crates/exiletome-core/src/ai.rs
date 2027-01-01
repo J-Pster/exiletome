@@ -1,9 +1,12 @@
+use crate::english_names::{canonicalize_stash_item_to_english, display_name_for_english};
 use crate::ledger::{
     build_ai_context_json_with_tree, build_compact_triage_rubric_json, is_archetype_switch,
     BuildPathOption, CharacterLedger, DropVerdict, EvaluatedDrop, LedgerPatch,
     PassiveRecommendation,
 };
-use crate::models::{CapturedStashItem, DataSource, GearSlot, ItemRarity, LiveCharacterSnapshot};
+use crate::models::{
+    CapturedStashItem, DataSource, GearSlot, GemLinkGroup, ItemRarity, LiveCharacterSnapshot,
+};
 use crate::skilltree::SkillTreeGraph;
 use crate::stash::{
     canonicalize_stash_stack_fields, parse_required_level, StashAuditAction, StashDrawer,
@@ -214,10 +217,19 @@ pub struct AiConfig {
     pub openai_api_key: String,
     #[serde(default = "default_lang")]
     pub response_language: String,
+    /// Mirrors PoE 2's in-game `show_english_item_names` & `show_english_skill_names` options:
+    /// keeps UI/coaching in `response_language` while displaying all PoE 2 item, gem, currency,
+    /// rune, and passive names in official English.
+    #[serde(default = "default_english_game_names")]
+    pub english_game_names: bool,
 }
 
 fn default_lang() -> String {
     "pt-BR".to_string()
+}
+
+fn default_english_game_names() -> bool {
+    true
 }
 
 impl Default for AiConfig {
@@ -230,6 +242,7 @@ impl Default for AiConfig {
             anthropic_api_key: String::new(),
             openai_api_key: String::new(),
             response_language: default_lang(),
+            english_game_names: default_english_game_names(),
         }
     }
 }
@@ -253,6 +266,8 @@ pub struct AiPublicStatus {
     /// Default model used by `provider` when `model` is empty.
     pub default_model: String,
     pub response_language: String,
+    #[serde(default = "default_english_game_names")]
+    pub english_game_names: bool,
     pub configured: bool,
     pub has_gemini_key: bool,
     pub has_anthropic_key: bool,
@@ -272,6 +287,7 @@ pub struct AiConfigUpdate {
     pub anthropic_api_key: Option<String>,
     pub openai_api_key: Option<String>,
     pub response_language: Option<String>,
+    pub english_game_names: Option<bool>,
 }
 
 impl AiConfig {
@@ -332,6 +348,9 @@ impl AiConfig {
                 self.response_language = trimmed.to_string();
             }
         }
+        if let Some(en_names) = upd.english_game_names {
+            self.english_game_names = en_names;
+        }
         Ok(())
     }
 
@@ -390,6 +409,7 @@ impl AiConfig {
             triage_model: self.triage_model.trim().to_string(),
             default_model: self.provider.default_model().to_string(),
             response_language: self.response_language.clone(),
+            english_game_names: self.english_game_names,
             configured,
             has_gemini_key: !self.gemini_api_key.trim().is_empty(),
             has_anthropic_key: !self.anthropic_api_key.trim().is_empty(),
@@ -1598,6 +1618,17 @@ pub struct StrategistReply {
     pub ready_to_lock: bool,
 }
 
+fn english_names_prompt_rule(config: &AiConfig) -> &'static str {
+    if !config.english_game_names {
+        return "";
+    }
+    if config.response_language == "pt-BR" {
+        "CRITICAL TERMINOLOGY RULE (matching PoE 2's Show English Item & Skill Names option): Write all explanations/prose in Brazilian Portuguese (pt-BR), BUT ALWAYS write EVERY PoE 2 item name, base type, unique name, skill/support/spirit gem name, currency/rune/soul core name, and passive/ascendancy node name in EXACT OFFICIAL ENGLISH (e.g. 'Entangle', 'Thrashing Vines', 'Thunderstorm', 'Vulnerability', 'Keelhaul', 'Bone Wand', 'Changeling Talisman', 'Storm Rune', 'Forest Bastion', 'Forced Outcome'). Never translate item, gem, or passive names into Portuguese."
+    } else {
+        "Always use exact official English PoE 2 item, base type, gem, currency, rune, and passive node names."
+    }
+}
+
 /// Runs a strategic build coaching / onboarding turn using the character's live state,
 /// real official PoE 2 passive skill tree frontier, and persistent Ledger.
 pub async fn run_strategist_chat(
@@ -1609,19 +1640,26 @@ pub async fn run_strategist_chat(
     is_initial_setup: bool,
 ) -> Result<StrategistReply, AiError> {
     let lang_rule = if config.response_language == "pt-BR" {
-        "Respond in crisp, direct Brazilian Portuguese (pt-BR). Always keep canonical PoE 2 node/gem names with PT-BR + EN when helpful."
+        if config.english_game_names {
+            "Respond in crisp, direct Brazilian Portuguese (pt-BR)."
+        } else {
+            "Respond in crisp, direct Brazilian Portuguese (pt-BR). Keep canonical PoE 2 node/gem names clear."
+        }
     } else {
         "Respond in crisp, direct English."
     };
+    let names_rule = english_names_prompt_rule(config);
 
     let system_prompt = format!(
         r#"You are ExileTome's Path of Exile 2 Build Strategist. {lang_rule}
+{names_rule}
 You ALWAYS reason from the player's actual live character state (real GGG passive graph, ascendancy, socketed jewels, gear, resistances, gems) and persistent Build Ledger.
 CRITICAL GROUNDING RULES:
 1. NEVER invent or hallucinate passive node names!
-2. EVERY entry in `passive_roadmap` MUST use an EXACT `node_id` from `live_context.passive_graph.reachable_unallocated_ascendancy` or `live_context.passive_graph.reachable_unallocated_main`!
-3. NEVER recommend a passive node that is already in `allocated_ascendancy`, `allocated_notables_and_jewels`, or `planned_passive_ids`!
-4. Give 4-6 real, reachable next passive options (sorted by strategic impact & hop efficiency) so the player can pick their next step and re-analyze.
+2. EVERY entry in `passive_roadmap` MUST use an EXACT `node_id` from `live_context.passive_graph.reachable_unallocated_main` (strictly within 1–6 hops of the player's current tree!), `live_context.passive_graph.immediate_1_hop_connected_nodes`, or `live_context.passive_graph.reachable_unallocated_ascendancy` (within 1–4 hops)! Nodes farther than 6 hops away are AUTOMATICALLY REJECTED!
+3. NEVER recommend a passive node across the tree or already in `allocated_ascendancy`, `allocated_notables_and_jewels`, or `planned_passive_ids`!
+4. Check `live_context.passive_graph.estimated_unspent_main_points` (usually 1 pt per level-up!). Prioritize the CLOSEST high-impact connected Main Tree nodes FIRST (1–4 hops preferred, max 6 hops), and ALWAYS tell the player which exact 1-hop connected node (`next_1_hop_step` / `path[0]`) to click first!
+5. Give 4-5 real, connected Main Tree next options PLUS at most 1 Ascendancy (Trial) option — clearly distinguish normal level-up points from Ascendancy Trial points.
 
 Return ONLY a single valid JSON object matching this exact schema:
 {{
@@ -1762,19 +1800,40 @@ pub async fn run_passive_options_reanalysis(
     } else {
         "Write each `reason` and `decision_note` in crisp English."
     };
+    let names_rule = english_names_prompt_rule(config);
 
-    let frontier = tree.compute_frontier(snapshot, chosen_node_ids, 8, 8);
+    let frontier = tree.compute_frontier(
+        snapshot,
+        chosen_node_ids,
+        crate::skilltree::MAX_NEXT_MAIN_HOPS,
+        crate::skilltree::MAX_NEXT_ASC_HOPS,
+    );
     let rubric = build_compact_triage_rubric_json(snapshot, ledger);
 
+    let immediate_1_hop: Vec<serde_json::Value> = frontier
+        .adjacent_1_hop_main
+        .iter()
+        .take(18)
+        .map(|r| {
+            serde_json::json!({
+                "node_id": r.node_id,
+                "kind": r.kind,
+                "name_en": r.name_en,
+                "hop_cost": 1,
+                "stats": r.stats,
+            })
+        })
+        .collect();
     let asc_candidates: Vec<serde_json::Value> = frontier
         .reachable_ascendancy
         .iter()
-        .take(8)
+        .take(6)
         .map(|r| {
             serde_json::json!({
                 "node_id": r.node_id,
                 "name_en": r.name_en,
                 "hop_cost": r.hop_cost,
+                "path": r.path_names,
                 "stats": r.stats,
             })
         })
@@ -1789,6 +1848,8 @@ pub async fn run_passive_options_reanalysis(
                 "kind": r.kind,
                 "name_en": r.name_en,
                 "hop_cost": r.hop_cost,
+                "next_1_hop_step": r.path_names.first(),
+                "path": r.path_names,
                 "stats": r.stats,
             })
         })
@@ -1796,17 +1857,23 @@ pub async fn run_passive_options_reanalysis(
 
     let system_prompt = format!(
         r#"You are ExileTome's fast PoE 2 Passive Tree Planner. {lang_rule}
-Pick the 5 best NEXT passive options strictly from the provided `reachable_ascendancy` and `reachable_main` candidate lists (use EXACT `node_id` and `name_en`; NEVER invent nodes). Balance hop efficiency, survivability gaps, and build DPS scaling.
+{names_rule}
+Pick the 5 best NEXT CONNECTED passive options strictly from `reachable_main` (1–6 hops), `immediate_1_hop_connected_nodes` (1 hop clickable right now), and at most 1 from `reachable_ascendancy` (Trial points only).
+STRICT PROXIMITY RULES:
+- Use EXACT `node_id` and `name_en` from the candidate lists — NEVER invent nodes or pick anything outside these lists!
+- The player typically spends 1 passive point at a time on level-up (check `estimated_unspent_main_points`). Prioritize the CLOSEST connected Main Tree upgrades (1–4 hops) FIRST!
+- Include at least 4 Main Tree connected options and at most 1 Ascendancy (Trial) option.
+- In each `reason`, mention the exact 1st connected step (`next_1_hop_step`) if `hop_cost > 1`.
 
 Return ONLY valid JSON:
 {{
   "options": [
     {{
       "id": "EXACT node_id",
-      "name_pt": "Portuguese name (or exact name_en)",
+      "name_pt": "EXACT name_en (or localized if english_game_names is false)",
       "name_en": "EXACT name_en",
-      "kind": "ascendancy | keystone | notable | jewel",
-      "reason": "1 concise sentence explaining impact & synergy",
+      "kind": "notable | keystone | jewel | small | ascendancy",
+      "reason": "1 concise sentence explaining impact & immediate 1st connected step",
       "priority": 1,
       "completed": false
     }}
@@ -1817,14 +1884,16 @@ Return ONLY valid JSON:
 
     let user_prompt = serde_json::json!({
         "rubric": rubric,
+        "estimated_unspent_main_points": frontier.estimated_unspent_points,
         "recently_chosen": chosen_node_ids,
         "trigger_note": note,
         "jewel_sockets": frontier.jewel_sockets.iter().map(|js| serde_json::json!({
             "node_id": js.node_id,
             "socketed": js.socketed_jewel.as_ref().map(|j| &j.name),
         })).collect::<Vec<_>>(),
-        "reachable_ascendancy": asc_candidates,
+        "immediate_1_hop_connected_nodes": immediate_1_hop,
         "reachable_main": main_candidates,
+        "reachable_ascendancy": asc_candidates,
     })
     .to_string();
 
@@ -1857,21 +1926,29 @@ struct DropEvalAiPayload {
     comparison: Vec<String>,
     reasoning: String,
     #[serde(default)]
+    english_name: Option<String>,
+    #[serde(default)]
+    english_base_type: Option<String>,
+    #[serde(default)]
     ledger_patch: Option<LedgerPatch>,
 }
 
 pub(crate) fn equipped_context_and_label(
     snapshot: &LiveCharacterSnapshot,
     slot: &GearSlot,
+    english_game_names: bool,
 ) -> (serde_json::Value, Option<String>) {
+    let label_for = |name: &str| display_name_for_english(name, english_game_names);
     match slot {
         GearSlot::Ring1 | GearSlot::Ring2 => {
             let r1 = snapshot.equipped_items.get("Ring1");
             let r2 = snapshot.equipped_items.get("Ring2");
             let lbl = match (r1, r2) {
-                (Some(a), Some(b)) => Some(format!("{} / {}", a.name, b.name)),
-                (Some(a), None) => Some(a.name.clone()),
-                (None, Some(b)) => Some(b.name.clone()),
+                (Some(a), Some(b)) => {
+                    Some(format!("{} / {}", label_for(&a.name), label_for(&b.name)))
+                }
+                (Some(a), None) => Some(label_for(&a.name)),
+                (None, Some(b)) => Some(label_for(&b.name)),
                 (None, None) => None,
             };
             (serde_json::json!({ "Ring1": r1, "Ring2": r2 }), lbl)
@@ -1888,7 +1965,7 @@ pub(crate) fn equipped_context_and_label(
                 Some(
                     charms
                         .iter()
-                        .map(|(_, v)| v.name.as_str())
+                        .map(|(_, v)| label_for(&v.name))
                         .collect::<Vec<_>>()
                         .join(" / "),
                 )
@@ -1906,7 +1983,7 @@ pub(crate) fn equipped_context_and_label(
                     snapshot
                         .socketed_jewels
                         .values()
-                        .map(|j| j.name.as_str())
+                        .map(|j| label_for(&j.name))
                         .collect::<Vec<_>>()
                         .join(" / "),
                 )
@@ -1919,7 +1996,7 @@ pub(crate) fn equipped_context_and_label(
         GearSlot::Unknown => (serde_json::Value::Null, None),
         other => {
             let eq = snapshot.equipped_items.get(other.as_key());
-            (serde_json::json!(eq), eq.map(|it| it.name.clone()))
+            (serde_json::json!(eq), eq.map(|it| label_for(&it.name)))
         }
     }
 }
@@ -1989,11 +2066,14 @@ pub async fn run_ai_evaluate_drop(
     } else {
         "Write headline, comparison bullets, and reasoning in concise English."
     };
+    let names_rule = english_names_prompt_rule(config);
 
-    let (equipped_context, equipped_label) = equipped_context_and_label(snapshot, &candidate.slot);
+    let (equipped_context, equipped_label) =
+        equipped_context_and_label(snapshot, &candidate.slot, config.english_game_names);
 
     let system_prompt = format!(
         r#"You are ExileTome's fast strategic Path of Exile 2 item evaluator. {lang_rule}
+{names_rule}
 Compare the candidate item (equipment, gem, jewel, rune, or currency) against the player's Build Rubric, resistance/life gaps, and currently equipped item(s) in the matching slot.
 Verdict meaning:
 - "UPGRADE": worth equipping or using right now on this character.
@@ -2009,6 +2089,8 @@ Return ONLY valid JSON:
   "headline": "Short 5-9 word verdict headline",
   "comparison": ["+2 Physical Spells vs +1 equipped", "+24% Lightning Res fixes hole", "Loses 12% Mana Regen"],
   "reasoning": "1-2 crisp sentences explaining the exact call.",
+  "english_name": "Exact official English unique/gem/currency/charm/flask name if localized (null if already English or for a Rare item's generated title)",
+  "english_base_type": "Exact official English PoE 2 base type if localized (or null if already English)",
   "ledger_patch": null
 }}"#
     );
@@ -2048,9 +2130,29 @@ Return ONLY valid JSON:
     let payload: DropEvalAiPayload = serde_json::from_value(val)
         .map_err(|e| AiError::InvalidResponse(format!("Drop evaluation JSON mismatch: {e}")))?;
 
+    let mut resolved_item = candidate.clone();
+    if config.english_game_names {
+        canonicalize_stash_item_to_english(&mut resolved_item);
+        if let Some(en_name) = payload
+            .english_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            resolved_item.name = en_name.to_string();
+        }
+        if let Some(en_base) = payload
+            .english_base_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            resolved_item.base_type = en_base.to_string();
+        }
+    }
     let eval = EvaluatedDrop {
         id: format!("eval-{:08x}", rand::random::<u32>()),
-        item: candidate.clone(),
+        item: resolved_item,
         verdict: payload.verdict,
         score: payload.score.min(100),
         headline: payload.headline,
@@ -2118,9 +2220,11 @@ pub async fn run_ai_vision_scan(
     } else {
         "Write headline, comparison bullets, and reasoning in concise English."
     };
+    let names_rule = english_names_prompt_rule(config);
 
     let system_prompt = format!(
         r#"You are ExileTome's multimodal Path of Exile 2 Vision Strategist. {lang_rule}
+{names_rule}
 Look at the attached Path of Exile 2 screenshot, read the hovered item or gem tooltip accurately, and evaluate it against the player's live character & Build Ledger.
 Verdict meaning: "UPGRADE" = worth equipping/using now; "KEEP" = worth storing in Stash; "CRAFT" = good crafting base to stash; "SELL" = not worth it for this build (say why it isn't worth it without prescribing vendor/disenchant).
 
@@ -2192,7 +2296,7 @@ If no PoE 2 tooltip is visible in the screenshot, set `item_detected: false`, `v
         parsed.category.trim().to_lowercase()
     };
 
-    let item = CapturedStashItem {
+    let mut item = CapturedStashItem {
         id: format!("vision-{:08x}", rand::random::<u32>()),
         category,
         slot: slot.clone(),
@@ -2215,8 +2319,11 @@ If no PoE 2 tooltip is visible in the screenshot, set `item_detected: false`, `v
         source: DataSource::ScreenVision,
         captured_at: Utc::now(),
     };
+    if config.english_game_names {
+        canonicalize_stash_item_to_english(&mut item);
+    }
 
-    let (_, equipped_name) = equipped_context_and_label(snapshot, &slot);
+    let (_, equipped_name) = equipped_context_and_label(snapshot, &slot, config.english_game_names);
 
     Ok(EvaluatedDrop {
         id: format!("eval-{:08x}", rand::random::<u32>()),
@@ -2304,6 +2411,7 @@ pub async fn run_ai_stash_tab_scan(
     } else {
         "Write `summary`, `name`, `canonical_en`, and `effect` in concise English using exact PoE 2 item names."
     };
+    let names_rule = english_names_prompt_rule(config);
 
     let hint_text = drawer_hint
         .map(str::trim)
@@ -2312,6 +2420,7 @@ pub async fn run_ai_stash_tab_scan(
 
     let system_prompt = format!(
         r#"You are ExileTome's Path of Exile 2 Stash Tab Vision Reader. {lang_rule}
+{names_rule}
 Inspect the screenshot of the player's open PoE 2 stash tab (Currency tab, Socketables/Runes tab, Essence tab, Ritual tab, or Gem tab) and extract every visible NON-ZERO item stack accurately.
 Skip empty/dimmed slots with quantity 0.
 For Uncut Gems, ALWAYS read the visible gem level number (e.g. Uncut Skill Gem level 8, Uncut Support Gem level 2, Uncut Spirit Gem level 7) and count how many of each level are visible.
@@ -2411,10 +2520,16 @@ Set `replace_drawer: true` ONLY when the full specialty tab (e.g. entire Currenc
             continue;
         }
 
+        let stored_name = if config.english_game_names && !spec.canonical_en.is_empty() {
+            spec.canonical_en.clone()
+        } else {
+            spec.name
+        };
+
         items.push(StashStackItem {
             id: spec.id,
             drawer: spec.drawer,
-            name: spec.name,
+            name: stored_name,
             canonical_en: spec.canonical_en,
             kind: spec.kind,
             quantity: raw_item.quantity.clamp(1, 999_999),
@@ -2486,10 +2601,12 @@ pub async fn run_ai_stash_audit(
     } else {
         "Write `summary` and every item `note` in concise, actionable English."
     };
+    let names_rule = english_names_prompt_rule(config);
 
     let focus_mode = focus.unwrap_or("all");
     let system_prompt = format!(
         r#"You are ExileTome's PoE 2 Quartermaster & Build Auditor. {lang_rule}
+{names_rule}
 Audit the player's `smart_stash` (stored equipment/bases, uncut gems, runes/socketables, and currency orbs) against their live character, equipped gear, resistance/life gaps, and build strategy.
 ONLY recommend actions using items, runes, uncut gems, and crafting orbs actually present in `smart_stash`!
 
@@ -2525,4 +2642,156 @@ Return ONLY valid JSON:
         .map_err(|e| AiError::InvalidResponse(format!("Stash audit JSON mismatch: {e}")))?;
 
     Ok(parsed)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SkillsScreenSkillPayload {
+    #[serde(default)]
+    active_gem: String,
+    #[serde(default)]
+    level: Option<u32>,
+    #[serde(default)]
+    quality: Option<u32>,
+    #[serde(default)]
+    slot: String,
+    #[serde(default)]
+    supports: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SkillsScreenAiPayload {
+    #[serde(default)]
+    skills_detected: bool,
+    #[serde(default)]
+    skills: Vec<SkillsScreenSkillPayload>,
+    #[serde(default)]
+    summary: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SkillsScreenScanResult {
+    pub groups: Vec<GemLinkGroup>,
+    pub summary: String,
+}
+
+/// 1-Click Vision Scan of the Path of Exile 2 Skills panel (`G` key / controller Skills menu):
+/// Extracts every visible Active/Spirit skill gem, its exact level (`Nv. 5`, `Lv. 8`, etc.),
+/// weapon set (`I` / `II`) or Spirit slot, and any clearly identifiable linked support gems.
+pub async fn run_ai_skills_screen_scan(
+    config: &AiConfig,
+    image_path: &Path,
+) -> Result<SkillsScreenScanResult, AiError> {
+    let lang_rule = if config.response_language == "pt-BR" {
+        "Write `summary` in concise Brazilian Portuguese (pt-BR)."
+    } else {
+        "Write `summary` in concise English."
+    };
+    let names_rule = english_names_prompt_rule(config);
+
+    let system_prompt = format!(
+        r#"You are ExileTome's Path of Exile 2 Skills Panel Vision Reader. {lang_rule}
+{names_rule}
+Inspect the attached screenshot of the player's Path of Exile 2 Skills screen (`G` panel).
+Extract EVERY visible skill row accurately:
+- `active_gem`: Exact official English PoE 2 Skill or Spirit Gem name (e.g. "Entangle", "Volcano", "Thunderstorm", "Vulnerability", "Ravenous Swarm", "Pounce").
+- `level`: Exact integer gem level shown (`Nv.: 8` / `Lv.: 8` -> `8`).
+- `quality`: Integer quality percentage if shown, else null.
+- `slot`: `"spirit"` for persistent Spirit skills (like Ravenous Swarm / Herald / Cast on Crit / Blasphemy), `"weapon2"` if tagged with `II` (Weapon Set II), otherwise `"active"`.
+- `supports`: Array of exact English Support Gem names ONLY if their names are visible in a tooltip or you are >=95% certain from the icon; otherwise return `[]` (NEVER hallucinate support names!).
+
+Return ONLY valid JSON:
+{{
+  "skills_detected": true,
+  "skills": [
+    {{
+      "active_gem": "Entangle",
+      "level": 8,
+      "quality": null,
+      "slot": "active",
+      "supports": []
+    }}
+  ],
+  "summary": "1 concise sentence summarizing the skills read and reminding that Ctrl+C on supports fills exact links."
+}}
+If no PoE 2 Skills panel is visible, set `skills_detected: false`."#
+    );
+
+    let user_prompt = serde_json::json!({
+        "task": "Extract every visible PoE 2 skill gem, its exact level, slot/weapon set, and any clearly visible support gems from this Skills panel screenshot."
+    })
+    .to_string();
+
+    let raw = run_ai_raw(
+        config,
+        &system_prompt,
+        &user_prompt,
+        Some(image_path),
+        AI_TRIAGE_TIMEOUT_SECS + 15,
+        AiCallTier::VisionBatch,
+    )
+    .await?;
+    let val = extract_json_object(&raw)?;
+    let parsed: SkillsScreenAiPayload = serde_json::from_value(val)
+        .map_err(|e| AiError::InvalidResponse(format!("Skills screen scan JSON mismatch: {e}")))?;
+
+    if !parsed.skills_detected || parsed.skills.is_empty() {
+        return Err(AiError::InvalidResponse(
+            if parsed.summary.trim().is_empty() {
+                "No Path of Exile 2 Skills panel detected in screenshot.".to_string()
+            } else {
+                parsed.summary
+            },
+        ));
+    }
+
+    let mut groups = Vec::new();
+    for sk in parsed.skills {
+        let raw_name = sk.active_gem.trim();
+        if raw_name.is_empty() {
+            continue;
+        }
+        let active_gem = display_name_for_english(raw_name, config.english_game_names);
+        let slot = match sk.slot.trim().to_lowercase().as_str() {
+            "spirit" => "spirit".to_string(),
+            "weapon2" | "set2" => "weapon2".to_string(),
+            _ => "active".to_string(),
+        };
+        let mut supports = Vec::new();
+        for sup in sk.supports {
+            let trimmed = sup.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let norm_sup = display_name_for_english(trimmed, config.english_game_names);
+            if !supports
+                .iter()
+                .any(|s: &String| s.eq_ignore_ascii_case(&norm_sup))
+            {
+                supports.push(norm_sup);
+            }
+            if supports.len() >= 5 {
+                break;
+            }
+        }
+        groups.push(GemLinkGroup {
+            slot,
+            active_gem,
+            level: sk.level.map(|l| l.clamp(1, 40)),
+            quality: sk.quality.map(|q| q.min(30)),
+            enabled: true,
+            supports,
+            source: DataSource::ScreenVision,
+        });
+    }
+
+    if groups.is_empty() {
+        return Err(AiError::InvalidResponse(
+            "No valid skill rows detected in screenshot.".to_string(),
+        ));
+    }
+
+    Ok(SkillsScreenScanResult {
+        groups,
+        summary: parsed.summary,
+    })
 }

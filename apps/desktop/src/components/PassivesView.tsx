@@ -9,6 +9,7 @@ import {
   PassiveFrontierResponse,
   PassiveRecommendation,
 } from '../types';
+import { displayGameName, displayPassiveName } from '../utils/englishNames';
 import {
   GiBeveledStar,
   GiBranchArrow,
@@ -22,6 +23,7 @@ type PassiveFilter = 'all' | 'ascendancy' | 'notables' | 'small';
 
 interface PassivesViewProps {
   lang: Language;
+  englishNames?: boolean;
   snapshot: LiveCharacterSnapshot;
   ledger: CharacterLedger | null;
   busy: boolean;
@@ -49,6 +51,7 @@ interface AggregatedSmall {
  */
 export function PassivesView({
   lang,
+  englishNames = true,
   snapshot,
   ledger,
   busy,
@@ -84,14 +87,15 @@ export function PassivesView({
 
   const frontier = frontierResp?.frontier ?? null;
 
-  // Build real next-passive options: prefer validated Ledger options, fall back to live GGG frontier
+  // Build real CONNECTED next-passive options: prefer validated Ledger options (Main Tree first!),
+  // falling back to live GGG connected frontier (1..6 pts Main + at most 1 Ascendancy Trial option).
   const nextOptions: PassiveRecommendation[] = useMemo(() => {
     const roadmapActive = (ledger?.passive_roadmap ?? []).filter((r) => !r.completed);
     if (roadmapActive.length > 0) return roadmapActive.slice(0, 6);
     if (!frontier) return [];
     const fallback = [
-      ...frontier.reachable_ascendancy.slice(0, 2),
-      ...frontier.reachable_main.slice(0, 4),
+      ...frontier.reachable_main.slice(0, 5),
+      ...frontier.reachable_ascendancy.slice(0, 1),
     ];
     return fallback.map((n, idx) => ({
       id: n.node_id,
@@ -103,9 +107,16 @@ export function PassivesView({
       completed: false,
       hop_cost: n.hop_cost,
       path_steps: n.path_names,
+      path_ids: n.path_ids,
       stats: n.stats,
     }));
   }, [ledger?.passive_roadmap, frontier]);
+
+  const unspentPoints = frontier?.estimated_unspent_points ?? 0;
+  const adjacentOneHop = useMemo(
+    () => (frontier?.adjacent_1_hop_main ?? []).slice(0, 12),
+    [frontier?.adjacent_1_hop_main],
+  );
 
   const structured = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -122,7 +133,9 @@ export function PassivesView({
     if (frontier && frontier.allocated_enriched.length > 0) {
       for (const node of frontier.allocated_enriched) {
         const displayName =
-          lang === 'en' ? node.name_en || node.name_client : node.name_client || node.name_en;
+          englishNames || lang === 'en'
+            ? node.name_en || node.name_client
+            : node.name_client || node.name_en;
         const searchable = `${displayName} ${node.name_en} ${node.stats.join(' ')}`.toLowerCase();
         if (q && !searchable.includes(q)) continue;
 
@@ -174,7 +187,9 @@ export function PassivesView({
     } else {
       for (const raw of Object.values(snapshot.allocated_passives)) {
         const cleanName = raw.name
-          .replace(/\[([^|\]]+)\|([^\]]+)\]/g, (_m, en, pt) => (lang === 'en' ? en : pt))
+          .replace(/\[([^|\]]+)\|([^\]]+)\]/g, (_m, en, pt) =>
+            englishNames || lang === 'en' ? en : pt,
+          )
           .trim();
         if (q && !cleanName.toLowerCase().includes(q)) continue;
         if (raw.is_ascendancy) {
@@ -209,7 +224,7 @@ export function PassivesView({
     const smallTotal = small.reduce((acc, s) => acc + s.count, 0);
 
     return { ascendancy, notables, small, smallTotal };
-  }, [frontier, snapshot.allocated_passives, lang, query, t.passives.ascendancy]);
+  }, [frontier, snapshot.allocated_passives, lang, englishNames, query, t.passives.ascendancy]);
 
   const totalAllocated = Object.keys(snapshot.allocated_passives).length;
   const jewelSockets = frontier?.jewel_sockets ?? [];
@@ -229,6 +244,15 @@ export function PassivesView({
             {frontier && (
               <span className="rpg-chip chip-ok">
                 {frontier.matched_in_graph}/{frontier.allocated_total} GGG
+              </span>
+            )}
+            {frontier && (
+              <span className={`rpg-chip ${unspentPoints > 0 ? 'chip-ok' : ''}`}>
+                {unspentPoints > 0
+                  ? `${unspentPoints} ${t.passives.unspentPoints}`
+                  : snapshot.character.level != null
+                    ? `${t.passives.nextPointLvl} ${snapshot.character.level + 1}`
+                    : `0 ${t.passives.unspentPoints}`}
               </span>
             )}
             {frontier?.ascendancy_name && (
@@ -257,43 +281,54 @@ export function PassivesView({
         {nextOptions.length > 0 && (
           <div className="roadmap-ribbon">
             {nextOptions.map((node, idx) => {
-              const label =
-                lang === 'pt-BR' ? node.name_pt || node.name_en : node.name_en || node.name_pt;
+              const label = displayPassiveName(node, lang, englishNames);
               const statLine = node.stats && node.stats.length > 0 ? node.stats[0] : null;
-              const kindBadge =
-                node.kind === 'ascendancy'
-                  ? 'ASC'
-                  : node.kind === 'keystone'
-                    ? 'KEYSTONE'
-                    : node.kind === 'jewel'
-                      ? lang === 'en'
-                        ? 'JEWEL'
-                        : 'JOIA'
-                      : null;
+              const isAsc = node.kind === 'ascendancy';
+              const isDirect = node.hop_cost === 1;
+              const steps = node.path_steps ?? [];
+              const firstStep = steps.length > 0 ? steps[0] : null;
+              const kindBadge = isAsc
+                ? t.passives.ascTrialBadge
+                : node.kind === 'keystone'
+                  ? 'KEYSTONE'
+                  : node.kind === 'jewel'
+                    ? lang === 'en'
+                      ? 'JEWEL'
+                      : 'JOIA'
+                    : null;
               return (
                 <article
                   key={node.id}
-                  className={`ribbon-node is-interactive ${node.kind === 'ascendancy' ? 'is-asc' : ''}`}
+                  className={`ribbon-node is-interactive ${isAsc ? 'is-asc' : ''} ${isDirect && !isAsc ? 'is-direct-1pt' : ''}`}
                   title={node.stats?.join(' · ') || node.reason}
                 >
                   <div className="ribbon-node-top">
                     <PassiveNodeIcon
-                      isAscendancy={node.kind === 'ascendancy'}
+                      isAscendancy={isAsc}
                       completed={false}
                       index={idx + 1}
                     />
                     <div className="ribbon-node-head-meta">
                       <span className="ribbon-node-name">{label}</span>
                       <div className="ribbon-node-badges">
-                        {node.hop_cost != null && (
+                        {isDirect && !isAsc ? (
+                          <span className="rpg-chip chip-ok">{t.passives.directNow}</span>
+                        ) : node.hop_cost != null ? (
                           <span className="rpg-chip chip-gold">
                             {node.hop_cost} {t.passives.ptsAway}
                           </span>
-                        )}
+                        ) : null}
                         {kindBadge && <span className="rpg-chip">{kindBadge}</span>}
                       </div>
                     </div>
                   </div>
+                  {steps.length > 1 && firstStep && (
+                    <div className="ribbon-node-path" title={steps.join(' → ')}>
+                      <span className="ribbon-path-kicker">{t.passives.firstClick}:</span>{' '}
+                      <span className="ribbon-path-step">{firstStep}</span>
+                      {steps.length === 2 ? ` → ${label}` : ` → … → ${label}`}
+                    </div>
+                  )}
                   <div className="ribbon-node-reason">{node.reason || statLine}</div>
                   {statLine && node.reason && node.reason !== statLine && (
                     <div className="ribbon-node-stat">{statLine}</div>
@@ -310,6 +345,26 @@ export function PassivesView({
                 </article>
               );
             })}
+          </div>
+        )}
+
+        {adjacentOneHop.length > 0 && (
+          <div className="adjacent-1hop-strip" aria-label={t.passives.connectedNowTitle}>
+            <span className="adjacent-1hop-kicker">{t.passives.connectedNowTitle}:</span>
+            <div className="adjacent-1hop-pills">
+              {adjacentOneHop.map((n) => (
+                <button
+                  key={n.node_id}
+                  type="button"
+                  className={`adjacent-1hop-chip ${n.kind === 'keystone' || n.kind === 'notable' ? 'is-major' : ''}`}
+                  disabled={aiBusy || busy}
+                  onClick={() => onChoosePassive(n.node_id)}
+                  title={n.stats.join(' · ') || n.name_en}
+                >
+                  <span>{n.name_en}</span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </section>
@@ -399,7 +454,9 @@ export function PassivesView({
                       </span>
                       <div className="jsocket-body">
                         <div className="pnode-name">
-                          {js.socketed_jewel ? js.socketed_jewel.name : `${t.passives.emptySocket} (#${idx + 1})`}
+                          {js.socketed_jewel
+                            ? displayGameName(js.socketed_jewel.name, englishNames)
+                            : `${t.passives.emptySocket} (#${idx + 1})`}
                         </div>
                         <div className="pnode-kind">
                           {js.socketed_jewel

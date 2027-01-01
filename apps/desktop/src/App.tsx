@@ -10,6 +10,7 @@ import {
   closeSecondScreenWindow,
   copyToClipboard,
   deleteHeldDrop,
+  deleteSkillGroup,
   deleteStashItem,
   deleteTriageDrop,
   equipHeldDrop,
@@ -34,9 +35,13 @@ import {
   resetCharacterLedger,
   runStashAudit,
   scanScreenNow,
+  scanSkillsImageBase64,
+  scanSkillsScreenNow,
   scanStashImageBase64,
   scanStashTabNow,
   sendStrategistChat,
+  setActiveSkillGroup,
+  setActiveWeaponSet,
   setCaptureMode,
   setClipboardWatcher,
   subscribeLiveEvents,
@@ -44,6 +49,7 @@ import {
   tagHeldDrop,
   testAiConnection,
   updateAiConfig,
+  upsertSkillGroup,
   upsertStashItem,
 } from './api';
 import { CharacterView } from './components/CharacterView';
@@ -79,6 +85,7 @@ import {
   writeSetupPhase,
   writeStoredLang,
 } from './utils/stats';
+import { displayGameName } from './utils/englishNames';
 
 type NavTab = 'character' | 'stash' | 'strategist' | 'passives';
 
@@ -118,7 +125,14 @@ export function App() {
   const [webGamepad, setWebGamepad] = useState(false);
   const [busy, setBusy] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
+  const [pendingChatMessage, setPendingChatMessage] = useState<string | null>(null);
   const [evaluatingLabel, setEvaluatingLabel] = useState<string | null>(null);
+  const [justCapturedSlots, setJustCapturedSlots] = useState<Record<string, number>>({});
+  const [lastCapturedInfo, setLastCapturedInfo] = useState<{
+    slot: string;
+    name: string;
+    at: number;
+  } | null>(null);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
 
   // Persisted Strategist setup phase (survives tab switches so user NEVER gets kicked back!)
@@ -145,6 +159,27 @@ export function App() {
   const apiErrRef = useRef<string | null>(null);
   const togglingCtrlCRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
+  const flashTimersRef = useRef<Record<string, number>>({});
+
+  const triggerSlotFlash = useCallback((slotKey: string, name?: string) => {
+    const now = Date.now();
+    setJustCapturedSlots((prev) => ({ ...prev, [slotKey]: now }));
+    if (name) {
+      setLastCapturedInfo({ slot: slotKey, name, at: now });
+    }
+    if (flashTimersRef.current[slotKey]) {
+      window.clearTimeout(flashTimersRef.current[slotKey]);
+    }
+    flashTimersRef.current[slotKey] = window.setTimeout(() => {
+      setJustCapturedSlots((prev) => {
+        if (!(slotKey in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[slotKey];
+        return copy;
+      });
+      delete flashTimersRef.current[slotKey];
+    }, 2400);
+  }, []);
 
   const t = COPY[lang];
 
@@ -258,6 +293,9 @@ export function App() {
       },
       onClipboardCaptured: (info) => {
         if (cancelled) return;
+        if (info.slot !== 'Stash') {
+          triggerSlotFlash(info.slot, info.name);
+        }
         showToast(`${info.name} (${info.slot})`);
       },
       onEvaluatingDrop: (info) => {
@@ -272,8 +310,9 @@ export function App() {
       onLevelUpAlert: (alert) => {
         if (cancelled) return;
         const activeLang = langRef.current;
+        const preferEn = aiStatusRef.current?.english_game_names !== false;
         const node =
-          activeLang === 'en'
+          preferEn || activeLang === 'en'
             ? alert.next_passive_en || alert.next_passive_pt
             : alert.next_passive_pt || alert.next_passive_en;
         const prefix = COPY[activeLang].overlay.levelUp;
@@ -341,13 +380,17 @@ export function App() {
     return () => {
       cancelled = true;
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      for (const timer of Object.values(flashTimersRef.current)) {
+        window.clearTimeout(timer);
+      }
+      flashTimersRef.current = {};
       window.removeEventListener('gamepadconnected', checkPads);
       window.removeEventListener('gamepaddisconnected', checkPads);
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('focus', onFocus);
       unsub();
     };
-  }, [refreshAll, refreshAiStatus, showToast]);
+  }, [refreshAll, refreshAiStatus, showToast, triggerSlotFlash]);
 
   const handleSyncLog = async () => {
     setBusy(true);
@@ -391,13 +434,144 @@ export function App() {
     }
   };
 
+  const captureMode = status?.capture_mode;
+  useEffect(() => {
+    setLastCapturedInfo(null);
+  }, [captureMode]);
+
   const handleChangeCaptureMode = async (mode: CaptureMode) => {
     try {
       const next = await setCaptureMode(mode);
       statusSeqRef.current += 1;
       setStatus((prev) => (prev ? { ...prev, capture_mode: next } : prev));
+      setLastCapturedInfo(null);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleChangeWeaponSet = async (weaponSet: 1 | 2) => {
+    try {
+      const next = await setActiveWeaponSet(weaponSet);
+      statusSeqRef.current += 1;
+      setStatus((prev) => (prev ? { ...prev, active_weapon_set: next } : prev));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleSelectActiveSkill = async (activeGem: string | null) => {
+    try {
+      const next = await setActiveSkillGroup(activeGem);
+      statusSeqRef.current += 1;
+      setStatus((prev) => (prev ? { ...prev, active_skill_group: next } : prev));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleUpsertSkillGroup = async (payload: {
+    active_gem: string;
+    level?: number | null;
+    supports?: string[];
+  }) => {
+    setBusy(true);
+    const snSeq = snapSeqRef.current;
+    const prevIdx = (snapshot.skill_groups ?? []).findIndex(
+      (g) => g.active_gem.trim().toLowerCase() === payload.active_gem.trim().toLowerCase(),
+    );
+    try {
+      const nextSnap = await upsertSkillGroup(payload);
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
+        setSnapshot(nextSnap);
+      }
+      const targetRaw = payload.active_gem.trim().toLowerCase();
+      const targetEn = displayGameName(payload.active_gem, true).trim().toLowerCase();
+      const matchedGroup =
+        (nextSnap.skill_groups ?? []).find((g) => {
+          const gRaw = g.active_gem.trim().toLowerCase();
+          const gEn = displayGameName(g.active_gem, true).trim().toLowerCase();
+          return gRaw === targetRaw || gEn === targetEn;
+        }) ?? (prevIdx >= 0 ? nextSnap.skill_groups?.[prevIdx] : undefined);
+      const flashedName = matchedGroup?.active_gem ?? payload.active_gem;
+      triggerSlotFlash(`Skill:${flashedName}`, flashedName);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteSkillGroup = async (activeGem: string) => {
+    setBusy(true);
+    const snSeq = snapSeqRef.current;
+    try {
+      await deleteSkillGroup(activeGem);
+      const nextSnap = await fetchSnapshot();
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
+        setSnapshot(nextSnap);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleScanSkillsScreen = async () => {
+    setBusy(true);
+    const snSeq = snapSeqRef.current;
+    try {
+      const res = await scanSkillsScreenNow();
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
+        setSnapshot(res.snapshot);
+      }
+      showToast(`${t.toast.skillsScanned} (${res.skills_count})`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleScanSkillsImage = async (b64: string, mime: string) => {
+    setBusy(true);
+    const snSeq = snapSeqRef.current;
+    try {
+      const res = await scanSkillsImageBase64(b64, mime);
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
+        setSnapshot(res.snapshot);
+      }
+      showToast(`${t.toast.skillsScanned} (${res.skills_count})`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleEnglishNames = async () => {
+    const current = aiStatus?.english_game_names ?? status?.english_game_names ?? true;
+    const nextVal = !current;
+    try {
+      const saved = await handleSaveAiConfig({ english_game_names: nextVal });
+      statusSeqRef.current += 1;
+      setStatus((prev) =>
+        prev ? { ...prev, english_game_names: saved.english_game_names ?? nextVal } : prev,
+      );
+      const led = await fetchLedger().catch(() => null);
+      if (led) {
+        ledgerSeqRef.current += 1;
+        setLedger(led);
+      }
+    } catch {
+      // toast already shown by handleSaveAiConfig
     }
   };
 
@@ -429,7 +603,10 @@ export function App() {
           snapSeqRef.current += 1;
           setSnapshot(snap);
         }
-        showToast(`${res.item?.name ?? res.gem?.name ?? 'Captured'} (${res.slot ?? 'Gem'})`);
+        const capturedSlot = res.slot ?? 'Gem';
+        const capturedName = res.item?.name ?? res.gem?.name ?? 'Captured';
+        triggerSlotFlash(capturedSlot, capturedName);
+        showToast(`${capturedName} (${capturedSlot})`);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
@@ -824,6 +1001,9 @@ export function App() {
 
   const handleSendChat = async (message: string, isInitialSetup = false) => {
     setAiBusy(true);
+    if (!isInitialSetup) {
+      setPendingChatMessage(message);
+    }
     const lSeq = ledgerSeqRef.current;
     try {
       const res = await sendStrategistChat(message, isInitialSetup);
@@ -835,6 +1015,7 @@ export function App() {
       showToast(err instanceof Error ? err.message : String(err), true);
       throw err;
     } finally {
+      setPendingChatMessage(null);
       setAiBusy(false);
     }
   };
@@ -900,6 +1081,7 @@ export function App() {
   };
 
   const gamepadActive = Boolean(status?.gamepad_connected) || webGamepad;
+  const englishNames = aiStatus?.english_game_names ?? status?.english_game_names ?? true;
   const passiveCount =
     Object.keys(snapshot.allocated_passives).length ||
     (snapshot.oauth_passive_hashes?.length ?? 0);
@@ -1028,12 +1210,21 @@ export function App() {
         {tab === 'character' && (
           <CharacterView
             lang={lang}
+            englishNames={englishNames}
             snapshot={snapshot}
             ledger={ledger}
             status={status}
             busy={busy}
             evaluatingLabel={evaluatingLabel}
+            justCapturedSlots={justCapturedSlots}
+            lastCapturedInfo={lastCapturedInfo}
             onChangeCaptureMode={(m) => void handleChangeCaptureMode(m)}
+            onChangeWeaponSet={(ws) => void handleChangeWeaponSet(ws)}
+            onSelectActiveSkill={(gem) => void handleSelectActiveSkill(gem)}
+            onUpsertSkillGroup={handleUpsertSkillGroup}
+            onDeleteSkillGroup={handleDeleteSkillGroup}
+            onScanSkillsScreen={handleScanSkillsScreen}
+            onScanSkillsImage={handleScanSkillsImage}
             onScanScreen={() => void handleScanScreen()}
             onOpenPaste={(slot) => {
               setPasteSlot(slot);
@@ -1052,6 +1243,7 @@ export function App() {
         {tab === 'stash' && (
           <StashView
             lang={lang}
+            englishNames={englishNames}
             snapshot={snapshot}
             ledger={ledger}
             status={status}
@@ -1078,6 +1270,7 @@ export function App() {
             ledger={ledger}
             busy={busy}
             aiBusy={aiBusy}
+            pendingUserMessage={pendingChatMessage}
             setupPhase={setupPhase}
             reconfiguring={reconfiguring}
             onSetSetupPhase={setSetupPhase}
@@ -1093,6 +1286,7 @@ export function App() {
         {tab === 'passives' && (
           <PassivesView
             lang={lang}
+            englishNames={englishNames}
             snapshot={snapshot}
             ledger={ledger}
             busy={busy}
@@ -1138,6 +1332,7 @@ export function App() {
         onToggleOverlay={() => void handleToggleOverlay()}
         onToggleSecondScreen={() => void handleToggleSecondScreen()}
         onToggleCtrlC={() => void handleToggleCtrlC()}
+        onToggleEnglishNames={() => void handleToggleEnglishNames()}
         onInstallGnomeBridge={() => void handleInstallGnomeBridge()}
         onClearEvalCache={() => void handleClearEvalCache()}
         onRefreshSkillTree={() => void handleRefreshSkillTree()}

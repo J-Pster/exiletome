@@ -120,6 +120,69 @@ export async function setCaptureMode(mode: CaptureMode): Promise<CaptureMode> {
   return res.mode;
 }
 
+export async function setActiveWeaponSet(weaponSet: 1 | 2): Promise<1 | 2> {
+  if (isTauriRuntime()) {
+    return invoke<1 | 2>('set_active_weapon_set', { weaponSet });
+  }
+  const res = await apiJson<{ weapon_set: 1 | 2 }>('/api/capture/weapon-set', {
+    method: 'POST',
+    body: JSON.stringify({ weapon_set: weaponSet }),
+  });
+  return res.weapon_set;
+}
+
+export async function setActiveSkillGroup(activeGem: string | null): Promise<string | null> {
+  const res = await apiJson<{ active_skill_group: string | null }>('/api/skills/active', {
+    method: 'POST',
+    body: JSON.stringify({ active_gem: activeGem }),
+  });
+  return res.active_skill_group;
+}
+
+export async function upsertSkillGroup(payload: {
+  active_gem: string;
+  level?: number | null;
+  quality?: number | null;
+  slot?: string;
+  supports?: string[];
+  enabled?: boolean;
+}): Promise<LiveCharacterSnapshot> {
+  return apiJson<LiveCharacterSnapshot>('/api/skills/group', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteSkillGroup(activeGem: string): Promise<void> {
+  await apiJson(`/api/skills/group/${encodeURIComponent(activeGem)}`, { method: 'DELETE' });
+}
+
+export interface SkillsScanResult {
+  skills_count: number;
+  summary: string;
+  snapshot: LiveCharacterSnapshot;
+}
+
+export async function scanSkillsScreenNow(): Promise<SkillsScanResult> {
+  if (isTauriRuntime()) {
+    return invoke<SkillsScanResult>('scan_skills_screen_now');
+  }
+  throw new Error('Passive Skills Screen Scan requires the ExileTome Desktop app.');
+}
+
+export async function scanSkillsImageBase64(
+  imageBase64: string,
+  mimeType: string,
+): Promise<SkillsScanResult> {
+  return apiJson<SkillsScanResult>('/api/skills/scan-image', {
+    method: 'POST',
+    body: JSON.stringify({
+      image_base64: imageBase64,
+      mime_type: mimeType,
+    }),
+  });
+}
+
 export async function captureClipboardItem(
   rawText: string,
   slotOverride?: string,
@@ -489,7 +552,7 @@ export interface LiveEventHandlers {
   onSnapshot: (snap: LiveCharacterSnapshot) => void;
   onStatus: (status: RuntimeStatus) => void;
   onLedger: (ledger: CharacterLedger) => void;
-  onClipboardCaptured?: (info: { slot: string; name: string }) => void;
+  onClipboardCaptured?: (info: { slot: string; name: string; weapon_set?: number }) => void;
   onEvaluatingDrop?: (info: { name: string; category: string }) => void;
   onDropEvaluated?: (evalDrop: EvaluatedDrop) => void;
   onLevelUpAlert?: (alert: LevelUpAlertPayload) => void;
@@ -515,7 +578,7 @@ export function subscribeLiveEvents(handlers: LiveEventHandlers): () => void {
   bind<LiveCharacterSnapshot>('exiletome://snapshot-updated', handlers.onSnapshot);
   bind<RuntimeStatus>('exiletome://status-updated', handlers.onStatus);
   bind<CharacterLedger>('exiletome://ledger-updated', handlers.onLedger);
-  bind<{ slot: string; name: string }>('exiletome://clipboard-captured', handlers.onClipboardCaptured);
+  bind<{ slot: string; name: string; weapon_set?: number }>('exiletome://clipboard-captured', handlers.onClipboardCaptured);
   bind<{ name: string; category: string }>('exiletome://evaluating-drop', handlers.onEvaluatingDrop);
   bind<EvaluatedDrop>('exiletome://drop-evaluated', handlers.onDropEvaluated);
   bind<LevelUpAlertPayload>('exiletome://level-up-alert', handlers.onLevelUpAlert);

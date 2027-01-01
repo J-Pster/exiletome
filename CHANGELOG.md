@@ -5,6 +5,25 @@ All notable changes to **ExileTome** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2027-01-01
+
+### Added & Changed
+- **Always-English Game Entity Names (`english_game_names: true` by default):**
+  - Added canonical PT-BR -> English translation (`english_names.rs` + `englishNames.ts`) for item classes, uniques, bases, flasks, charms, gems, runes, currencies, and passives, matching PoE 2's `show_english_item_names=true` + `show_english_skill_names=true` while keeping UI labels and AI coaching prose in the user's chosen language (`pt-BR` / `en`). Toggleable in `Settings -> HUD & System`.
+- **2-Handed (`2M`/`2H`) vs 1-Handed (`1M`/`1H`) Weapon Detection, Dimmed Offhand Mirror & Weapon Set Sync:**
+  - Automatically detects 2-handed weapons across EN and PT-BR (including `Talismans`/`Talismãs`, Staves, Quarterstaves, Crossbows, Bows, and 2H Swords/Axes/Maces), clears incompatible stale offhands (preserving Quivers for Bows), syncs the active Paperdoll Weapon Set (`I` / `II`) via `POST /api/capture/weapon-set`, and renders a dimmed/ghosted mirror of the 2H weapon in the offhand slot.
+- **Multi-Charm (`Patuá I/II/III`) & Multi-Ring LRU Fix + Clear Capture Flash Feedback:**
+  - Fixed overwriting Charm #1 when capturing Charm #2 (and Ring #1/#2) by using full item identity matching, rapid-session charm capacity expansion, and oldest-`captured_at` LRU replacement.
+  - Added high-contrast `SALVO` flash highlight animation (with `prefers-reduced-motion` fallback) on updated Paperdoll slots, 2H mirrors, Jewel sockets, and Skill cards plus a live confirmation pill inside the `Update Equipment` banner.
+- **Strict Connected Proximity-First Passive Graph & 1-Hop Next-Step Paths:**
+  - Enforced hard graph reachability (`MAX_NEXT_MAIN_HOPS = 6`, `MAX_NEXT_ASC_HOPS = 4`) so disconnected nodes on the other side of the tree can never be recommended or kept in the roadmap, automatically purging stale legacy roadmaps on load.
+  - Surfaced exact `estimated_unspent_points`, `Conectadas Agora (1 pt)` adjacent node strip, Main-Tree-first ordering ahead of Ascendancy Trial nodes, and explicit `1º clique: <step1> -> <target>` guidance across Passives, Overlay HUD, 2nd-Screen Monitor, Level-Up toasts, and GNOME Shell bridge.
+- **Equipped Skills, Levels & Linked Support Gems Tracking (`GemLinkGroup`):**
+  - Added sequential `Ctrl+C` auto-linking in `Equip` mode (copy an Active/Spirit Skill Gem to focus it, then `Ctrl+C` its Support Gems to attach them automatically), inline `- / +` level steppers and removable support chips (`POST /api/skills/active`, `POST /api/skills/group`, `DELETE /api/skills/group/{name}`), and 1-click passive Vision **`Scan Tela G`** (`POST /api/skills/scan-image` / `scan_skills_screen_now`) to capture the entire open PoE 2 `G` Skills screen in one pass.
+  - Fed live `equipped_skill_links` directly into Strategist Chat, Drop Triage rubrics, and Smart Stash `Uncut Skill Gem` level alerts.
+- **Strategist Chat Immediate User Message Visibility:**
+  - Lifted optimistic `pendingUserMessage` into `App.tsx` with clear `Você` / `Estrategista IA` sender headers so sent messages appear immediately at `0ms` and remain visible across tab switches during AI replies.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added & Changed

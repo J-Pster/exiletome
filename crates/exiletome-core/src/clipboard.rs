@@ -213,7 +213,7 @@ fn has_whole_word(text: &str, words: &[&str]) -> bool {
         .any(|w| words.contains(&w))
 }
 
-fn infer_gem_kind(item_class: &str, name: &str) -> &'static str {
+pub(crate) fn infer_gem_kind(item_class: &str, name: &str) -> &'static str {
     let cls = item_class.to_lowercase();
     let lower_name = name.to_lowercase();
     let is_uncut = cls.contains("uncut")
@@ -334,7 +334,7 @@ pub fn infer_slot_from_class(item_class: &str, name: &str) -> GearSlot {
         || cls.contains("aljava")
     {
         GearSlot::Offhand1
-    } else if cls.contains("talisman") || cls.contains("talismã") {
+    } else if cls.contains("talisman") || cls.contains("talismã") || cls.contains("talisma") {
         GearSlot::Weapon2
     } else if cls.contains("staff")
         || cls.contains("staves")
@@ -349,11 +349,17 @@ pub fn infer_slot_from_class(item_class: &str, name: &str) -> GearSlot {
         || cls.contains("besta")
         || cls.contains("mace")
         || cls.contains("maça")
+        || cls.contains("maca")
         || cls.contains("spear")
         || cls.contains("lança")
+        || cls.contains("lanca")
         || cls.contains("quarterstaff")
         || cls.contains("bastão")
         || cls.contains("bastões")
+        || cls.contains("bastoes")
+        || cls.contains("bordão")
+        || cls.contains("bordões")
+        || cls.contains("bordoes")
         || cls.contains("sword")
         || cls.contains("espada")
         || cls.contains("axe")

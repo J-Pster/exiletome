@@ -1,11 +1,17 @@
-import { Plus } from 'lucide-react';
+import { Check, Plus } from 'lucide-react';
 import { COPY, SLOT_LABELS } from '../i18n';
 import { EquippedItem, GearSlot, Language } from '../types';
-import { detectCharmSlotCapacity } from '../utils/stats';
+import { displayItemTitles } from '../utils/englishNames';
+import {
+  detectCharmSlotCapacity,
+  isTwoHandedWeapon,
+  twoHandedLocksOffhand,
+} from '../utils/stats';
 import { GiCrystalCluster, SlotRpgIcon } from './RpgIcons';
 
 interface PaperdollAltarProps {
   lang: Language;
+  englishNames?: boolean;
   items: Record<string, EquippedItem>;
   socketedJewels?: Record<string, EquippedItem>;
   allocatedJewelSockets?: string[];
@@ -14,6 +20,7 @@ interface PaperdollAltarProps {
   selectedJewelSocket?: string | null;
   highlightedSlot?: GearSlot | null;
   highlightedScore?: number | null;
+  justCapturedSlots?: Record<string, number>;
   compact?: boolean;
   updateGearMode?: boolean;
   onSelectSlot: (slot: GearSlot) => void;
@@ -23,6 +30,7 @@ interface PaperdollAltarProps {
 
 export function PaperdollAltar({
   lang,
+  englishNames = true,
   items,
   socketedJewels = {},
   allocatedJewelSockets = [],
@@ -31,6 +39,7 @@ export function PaperdollAltar({
   selectedJewelSocket = null,
   highlightedSlot,
   highlightedScore,
+  justCapturedSlots = {},
   compact = false,
   updateGearMode = false,
   onSelectSlot,
@@ -40,6 +49,9 @@ export function PaperdollAltar({
   const t = COPY[lang];
   const wpnSlot: GearSlot = weaponSet === 1 ? 'Weapon1' : 'Weapon2';
   const offSlot: GearSlot = weaponSet === 1 ? 'Offhand1' : 'Offhand2';
+  const mainWeapon = items[wpnSlot];
+  const mainIs2H = isTwoHandedWeapon(mainWeapon);
+  const mainLocksOffhand = twoHandedLocksOffhand(mainWeapon);
   const charmCapacity = detectCharmSlotCapacity(items);
   const charmSlots: GearSlot[] =
     charmCapacity >= 3
@@ -55,12 +67,19 @@ export function PaperdollAltar({
   ).sort();
 
   const renderSlot = (slot: GearSlot, areaClass: string, iconSize: number) => {
-    const item: EquippedItem | undefined = items[slot];
+    const rawItem: EquippedItem | undefined = items[slot];
+    const isOffhandMirror = slot === offSlot && !rawItem && Boolean(mainWeapon && mainLocksOffhand);
+    const item: EquippedItem | undefined = isOffhandMirror ? mainWeapon : rawItem;
+    const isMainWeaponSlot = slot === wpnSlot;
     const meta = SLOT_LABELS[slot];
-    const isSelected = selectedSlot === slot;
+    const isSelected = isOffhandMirror ? selectedSlot === wpnSlot : selectedSlot === slot;
     const isUpgraded =
-      highlightedSlot === slot ||
-      (highlightedSlot === 'Charm' && (slot === 'Charm2' || slot === 'Charm3'));
+      !isOffhandMirror &&
+      (highlightedSlot === slot ||
+        (highlightedSlot === 'Charm' && (slot === 'Charm2' || slot === 'Charm3')));
+    const isJustCaptured = Boolean(
+      justCapturedSlots[slot] || (isOffhandMirror && justCapturedSlots[wpnSlot]),
+    );
     const rarityClass = item ? `rar-${item.rarity.toLowerCase()}` : 'rar-empty';
     const fullLabel = lang === 'en' ? meta.shortEn : meta.shortPt;
     const compactLabelMap: Partial<Record<GearSlot, string>> =
@@ -86,15 +105,28 @@ export function PaperdollAltar({
             Charm3: 'Pat.3',
           };
     const label = compact ? (compactLabelMap[slot] ?? fullLabel) : fullLabel;
+    const titles = item ? displayItemTitles(item, englishNames) : null;
+    const displayTitle = titles ? titles.title : lang === 'en' ? 'Empty' : 'Vazio';
+    const displaySub = titles?.base ?? '';
+    const showBaseSub =
+      !compact &&
+      Boolean(displaySub) &&
+      (areaClass === 'area-wpn' || areaClass === 'area-off' || areaClass === 'area-body');
 
     return (
       <button
         key={slot}
         type="button"
         aria-pressed={isSelected}
-        title={item ? `${item.name} (${item.base_type || fullLabel})` : fullLabel}
-        className={`altar-slot ${areaClass} ${rarityClass} ${isSelected ? 'is-selected' : ''} ${isUpgraded ? 'is-upgrade-target' : ''}`}
-        onClick={() => onSelectSlot(slot)}
+        title={
+          item
+            ? isOffhandMirror
+              ? `${displayTitle}${displaySub ? ` (${displaySub})` : ''} — ${t.char.twoHandMirror}`
+              : `${displayTitle} (${displaySub || fullLabel})`
+            : fullLabel
+        }
+        className={`altar-slot ${areaClass} ${rarityClass} ${isSelected ? 'is-selected' : ''} ${isUpgraded ? 'is-upgrade-target' : ''} ${isOffhandMirror ? 'is-twohand-mirror' : ''} ${isJustCaptured ? 'is-just-captured' : ''}`}
+        onClick={() => onSelectSlot(isOffhandMirror ? wpnSlot : slot)}
       >
         <span className="altar-corner tl" aria-hidden="true" />
         <span className="altar-corner tr" aria-hidden="true" />
@@ -103,19 +135,42 @@ export function PaperdollAltar({
 
         <div className="altar-slot-top">
           <span className="altar-slot-tag">{label}</span>
-          {isUpgraded && highlightedScore != null ? (
-            <span className="altar-upgrade-pip">{highlightedScore}</span>
-          ) : item?.item_level != null ? (
-            <span className="altar-ilvl">{item.item_level}</span>
-          ) : null}
+          <span className="altar-slot-top-right">
+            {isJustCaptured ? (
+              <span className="altar-saved-pip">
+                <Check size={9} strokeWidth={3} aria-hidden="true" />
+                <span>{t.char.savedFlash}</span>
+              </span>
+            ) : isOffhandMirror ? (
+              <span className="altar-hand-pill is-2h">{t.char.twoHandMirror}</span>
+            ) : (
+              <>
+                {isMainWeaponSlot && item && (
+                  <span className={`altar-hand-pill ${mainIs2H ? 'is-2h' : 'is-1h'}`}>
+                    {mainIs2H ? t.char.twoHandTag : t.char.oneHandTag}
+                  </span>
+                )}
+                {isUpgraded && highlightedScore != null ? (
+                  <span className="altar-upgrade-pip">{highlightedScore}</span>
+                ) : item?.item_level != null ? (
+                  <span className="altar-ilvl">{item.item_level}</span>
+                ) : null}
+              </>
+            )}
+          </span>
         </div>
 
         <div className="altar-slot-icon">
-          <SlotRpgIcon slot={slot} itemClass={item?.item_class} size={iconSize} />
+          <SlotRpgIcon
+            slot={isOffhandMirror ? wpnSlot : slot}
+            itemClass={item?.item_class}
+            size={iconSize}
+          />
         </div>
 
         <div className="altar-slot-name">
-          {item ? item.name : lang === 'en' ? 'Empty' : 'Vazio'}
+          <span>{displayTitle}</span>
+          {showBaseSub && <span className="altar-slot-base">{displaySub}</span>}
         </div>
       </button>
     );
@@ -175,16 +230,23 @@ export function PaperdollAltar({
             {jewelIds.map((sid, idx) => {
               const j = socketedJewels[sid];
               const active = selectedJewelSocket === sid;
+              const jFlashed = Boolean(justCapturedSlots[`Jewel:${sid}`]);
+              const jTitles = j ? displayItemTitles(j, englishNames) : null;
               return (
                 <button
                   key={sid}
                   type="button"
-                  className={`jewel-chip ${j ? `rar-${j.rarity.toLowerCase()}` : 'is-empty'} ${active ? 'is-selected' : ''}`}
+                  className={`jewel-chip ${j ? `rar-${j.rarity.toLowerCase()}` : 'is-empty'} ${active ? 'is-selected' : ''} ${jFlashed ? 'is-just-captured' : ''}`}
                   onClick={() => onSelectJewelSocket(sid)}
-                  title={j ? `${j.name} (${sid})` : sid}
+                  title={jTitles ? `${jTitles.title} (${sid})` : sid}
                 >
                   <span className="jewel-chip-idx">#{idx + 1}</span>
-                  <span className="jewel-chip-name">{j ? j.name : t.char.emptySlot}</span>
+                  <span className="jewel-chip-name">{jTitles ? jTitles.title : t.char.emptySlot}</span>
+                  {jFlashed && (
+                    <span className="altar-saved-pip">
+                      <Check size={8} strokeWidth={3} aria-hidden="true" />
+                    </span>
+                  )}
                 </button>
               );
             })}

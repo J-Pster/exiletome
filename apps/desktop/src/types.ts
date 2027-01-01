@@ -236,11 +236,15 @@ export interface ReachablePassiveNode {
 
 export interface PassiveFrontier {
   allocated_total: number;
+  main_allocated_count?: number;
+  ascendancy_allocated_count?: number;
+  estimated_unspent_points?: number;
   matched_in_graph: number;
   ascendancy_name: string | null;
   unseen_path_unlocked: boolean;
   allocated_enriched: AllocatedPassiveEnriched[];
   jewel_sockets: AllocatedJewelSocket[];
+  adjacent_1_hop_main?: ReachablePassiveNode[];
   reachable_ascendancy: ReachablePassiveNode[];
   reachable_main: ReachablePassiveNode[];
 }
@@ -267,6 +271,9 @@ export interface RuntimeStatus {
   paths: DiscoveredPaths;
   clipboard_watcher_enabled: boolean;
   capture_mode: CaptureMode;
+  active_weapon_set?: 1 | 2;
+  active_skill_group?: string | null;
+  english_game_names?: boolean;
   log_watcher_active: boolean;
   overlay_open: boolean;
   overlay_mode: OverlayMode | string;
@@ -294,6 +301,7 @@ export interface AiPublicStatus {
   triage_model?: string;
   default_model: string;
   response_language: string;
+  english_game_names?: boolean;
   configured: boolean;
   has_gemini_key: boolean;
   has_anthropic_key: boolean;
@@ -311,6 +319,7 @@ export interface AiConfigUpdate {
   anthropic_api_key?: string;
   openai_api_key?: string;
   response_language?: string;
+  english_game_names?: boolean;
 }
 
 export interface AiTestResult {
@@ -330,6 +339,7 @@ export interface PassiveRecommendation {
   completed: boolean;
   hop_cost?: number | null;
   path_steps?: string[];
+  path_ids?: string[];
   stats?: string[];
 }
 

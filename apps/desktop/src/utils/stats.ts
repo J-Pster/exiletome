@@ -260,3 +260,105 @@ export function detectCharmSlotCapacity(items: Record<string, EquippedItem>): nu
   else if (items.Charm2) cap = Math.max(cap, 2);
   return cap;
 }
+
+/** Detects Path of Exile 2 two-handed weapon classes in both EN and PT-BR. */
+export function isTwoHandedWeapon(
+  item?: Pick<EquippedItem, 'item_class' | 'base_type'> | null,
+): boolean {
+  if (!item) return false;
+  const cls = (item.item_class ?? '').trim().toLowerCase();
+  const base = (item.base_type ?? '').trim().toLowerCase();
+  const blob = `${cls} ${base}`;
+
+  if (
+    cls.includes('one hand') ||
+    cls.includes('uma mão') ||
+    cls.includes('uma mao') ||
+    cls === 'wands' ||
+    cls === 'varinhas' ||
+    cls === 'sceptres' ||
+    cls === 'cetros' ||
+    cls === 'spears' ||
+    cls === 'lanças' ||
+    cls === 'lancas' ||
+    cls === 'daggers' ||
+    cls === 'adagas' ||
+    cls === 'claws' ||
+    cls === 'garras' ||
+    cls === 'flails' ||
+    cls === 'manguais' ||
+    cls === 'foci' ||
+    cls === 'focos' ||
+    cls === 'shields' ||
+    cls === 'escudos' ||
+    cls === 'bucklers' ||
+    cls === 'broquéis' ||
+    cls === 'broqueis' ||
+    cls === 'quivers' ||
+    cls === 'aljavas'
+  ) {
+    return false;
+  }
+
+  if (
+    cls.includes('two hand') ||
+    cls.includes('duas mãos') ||
+    cls.includes('duas maos') ||
+    cls === 'staves' ||
+    cls === 'cajados' ||
+    cls === 'quarterstaves' ||
+    cls === 'bastões' ||
+    cls === 'bastoes' ||
+    cls === 'bordões' ||
+    cls === 'bordoes' ||
+    cls === 'crossbows' ||
+    cls === 'bestas' ||
+    cls === 'bows' ||
+    cls === 'arcos' ||
+    cls === 'talismans' ||
+    cls === 'talismãs' ||
+    cls === 'talismas'
+  ) {
+    return true;
+  }
+
+  return (
+    blob.includes('quarterstaff') ||
+    blob.includes('crossbow') ||
+    blob.includes('talisman') ||
+    blob.includes('talismã') ||
+    blob.includes('talisma') ||
+    blob.includes('greatbow') ||
+    blob.includes('shortbow') ||
+    blob.includes('longbow') ||
+    blob.includes('composite bow') ||
+    blob.includes('recurve bow') ||
+    blob.includes('warden bow') ||
+    blob.includes('dualstring bow') ||
+    blob.includes('cultist bow') ||
+    blob.includes('zealot bow') ||
+    blob.includes('greatsword') ||
+    blob.includes('greataxe') ||
+    blob.includes('greatmaul') ||
+    blob.includes('warstaff') ||
+    blob.includes('cajado') ||
+    blob.includes('besta') ||
+    (blob.includes('staff') && !blob.includes('quarterstaff'))
+  );
+}
+
+/** Returns true when a two-handed weapon locks the offhand completely (all 2H weapons except Bows). */
+export function twoHandedLocksOffhand(
+  item?: Pick<EquippedItem, 'item_class' | 'base_type'> | null,
+): boolean {
+  if (!item || !isTwoHandedWeapon(item)) return false;
+  const cls = (item.item_class ?? '').trim().toLowerCase();
+  const base = (item.base_type ?? '').trim().toLowerCase();
+  const isBow =
+    cls === 'bows' ||
+    cls === 'arcos' ||
+    ((base.includes('bow') || base.includes('arco')) &&
+      !base.includes('crossbow') &&
+      !base.includes('besta'));
+  return !isBow;
+}
