@@ -5448,4 +5448,155 @@ printf '{"status":"DONE","response":"CWD=%s|ENTRIES=%s|END"}\n' "$cwd" "$entries
             "Currency-drawer catalyst scan must not prune Vision-scanned Currency Orbs"
         );
     }
+
+    #[tokio::test]
+    async fn triage_stash_button_routes_equipment_to_held_and_consumables_to_smart_stash() {
+        use crate::ledger::{push_triage_drop, DropVerdict, EvaluatedDrop};
+        use crate::models::{CapturedStashItem, DataSource};
+        use crate::stash::StashDrawer;
+        use chrono::Utc;
+
+        let dir = tempdir().unwrap();
+        let paths = DiscoveredPaths {
+            snapshot_file_path: dir
+                .path()
+                .join("live-character.json")
+                .to_string_lossy()
+                .to_string(),
+            os: "linux".to_string(),
+            ..Default::default()
+        };
+        let mut snap = LiveCharacterSnapshot::default();
+        snap.character.character_name = Some("JoaoPster".to_string());
+        let state = CoreState::new(
+            snap,
+            paths,
+            "http://127.0.0.1:48721".to_string(),
+            "loopback".to_string(),
+        );
+        let app = build_router(state.clone());
+
+        let now = Utc::now();
+        {
+            let mut store = state.ledger_store.write().await;
+            let ledger = store.get_or_create_mut("JoaoPster");
+            push_triage_drop(
+                ledger,
+                EvaluatedDrop {
+                    id: "ev-orb".to_string(),
+                    item: CapturedStashItem {
+                        id: "it-orb".to_string(),
+                        category: "currency".to_string(),
+                        slot: GearSlot::Unknown,
+                        item_class: "Stackable Currency".to_string(),
+                        rarity: ItemRarity::Currency,
+                        name: "Orbe Exaltado".to_string(),
+                        base_type: "Orbe Exaltado".to_string(),
+                        item_level: None,
+                        quality: None,
+                        sockets: None,
+                        requirements: Vec::new(),
+                        implicits: Vec::new(),
+                        explicits: vec!["Melhora um item raro".to_string()],
+                        runes_and_enchants: Vec::new(),
+                        raw_text: Some(
+                            "Classe do Item: Moeda Empilhável\nRaridade: Moeda\nOrbe Exaltado\n--------\nTamanho da Pilha: 2/20\n--------\nMelhora um item raro".to_string(),
+                        ),
+                        source: DataSource::Clipboard,
+                        captured_at: now,
+                    },
+                    verdict: DropVerdict::Keep,
+                    score: 90,
+                    headline: "Guarde para craft".to_string(),
+                    comparison: Vec::new(),
+                    reasoning: "Moeda valiosa".to_string(),
+                    equipped_item_name: None,
+                    evaluated_by: "Test".to_string(),
+                    evaluated_at: now,
+                    from_cache: false,
+                    stash_tag: None,
+                    required_level: None,
+                    audit_action: None,
+                    audit_note: None,
+                },
+            );
+            push_triage_drop(
+                ledger,
+                EvaluatedDrop {
+                    id: "ev-ring".to_string(),
+                    item: CapturedStashItem {
+                        id: "it-ring".to_string(),
+                        category: "equipment".to_string(),
+                        slot: GearSlot::Ring1,
+                        item_class: "Rings".to_string(),
+                        rarity: ItemRarity::Rare,
+                        name: "Anel de Rubi".to_string(),
+                        base_type: "Ruby Ring".to_string(),
+                        item_level: Some(34),
+                        quality: None,
+                        sockets: None,
+                        requirements: vec!["Level 34".to_string()],
+                        implicits: Vec::new(),
+                        explicits: vec!["+40 to maximum Life".to_string()],
+                        runes_and_enchants: Vec::new(),
+                        raw_text: None,
+                        source: DataSource::Clipboard,
+                        captured_at: now,
+                    },
+                    verdict: DropVerdict::Upgrade,
+                    score: 88,
+                    headline: "Upgrade de Anel".to_string(),
+                    comparison: vec!["+40 Life".to_string()],
+                    reasoning: "Mais vida".to_string(),
+                    equipped_item_name: None,
+                    evaluated_by: "Test".to_string(),
+                    evaluated_at: now,
+                    from_cache: false,
+                    stash_tag: None,
+                    required_level: Some(34),
+                    audit_action: None,
+                    audit_note: None,
+                },
+            );
+        }
+
+        // Clicking `Baú` on the Exalted Orb routes it to Smart Stash Currency drawer (NOT held_items)
+        let req_orb = Request::builder()
+            .method("POST")
+            .uri("/api/ledger/triage/ev-orb/hold")
+            .header("host", "127.0.0.1:48721")
+            .header("origin", "http://127.0.0.1:1420")
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        let resp = tower::ServiceExt::oneshot(app.clone(), req_orb)
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Clicking `Baú` on the Ring routes it to held_items (`Baú → Equipamentos`)
+        let req_ring = Request::builder()
+            .method("POST")
+            .uri("/api/ledger/triage/ev-ring/hold")
+            .header("host", "127.0.0.1:48721")
+            .header("origin", "http://127.0.0.1:1420")
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        let resp = tower::ServiceExt::oneshot(app, req_ring).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let after = state.active_ledger().await;
+        assert!(after.triage_items.is_empty());
+        assert_eq!(after.held_items.len(), 1);
+        assert_eq!(after.held_items[0].item.name, "Anel de Rubi");
+        let orb = after
+            .smart_stash
+            .items
+            .iter()
+            .find(|i| i.canonical_en == "Exalted Orb")
+            .expect("Exalted Orb must land in Smart Stash Currency drawer");
+        assert_eq!(orb.drawer, StashDrawer::Currency);
+        assert_eq!(orb.quantity, 2);
+    }
 }

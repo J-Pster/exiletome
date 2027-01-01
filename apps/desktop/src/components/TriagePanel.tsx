@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bookmark, Check, ChevronDown, ChevronUp, Clock, Database, Loader2, X } from 'lucide-react';
+import { Archive, Check, ChevronDown, ChevronUp, Clock, Database, Loader2, X } from 'lucide-react';
 import { COPY, SLOT_LABELS } from '../i18n';
 import { DropVerdict, EvaluatedDrop, GearSlot, Language, PendingTriageItem } from '../types';
 import { SlotRpgIcon, VerdictIcon } from './RpgIcons';
@@ -256,7 +256,7 @@ export function TriagePanel({
                 disabled={busy}
                 onClick={() => onHoldDrop(activeDrop.id)}
               >
-                <Bookmark size={13} strokeWidth={2} aria-hidden="true" />
+                <Archive size={13} strokeWidth={2} aria-hidden="true" />
                 <span>{t.char.holdDrop}</span>
               </button>
             )}

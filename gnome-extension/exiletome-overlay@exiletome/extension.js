@@ -274,7 +274,7 @@ export default class ExileTomeOverlayExtension extends Extension {
         this._actionsBox = new St.BoxLayout({style_class: 'et-hud-actions'});
 
         this._equipBtn = new St.Button({label: '✓ Equipar', style_class: 'et-hud-btn-equip'});
-        this._holdBtn = new St.Button({label: 'Segurar', style_class: 'et-hud-btn-hold'});
+        this._holdBtn = new St.Button({label: 'Baú', style_class: 'et-hud-btn-hold'});
         this._dismissBtn = new St.Button({label: 'Ignorar', style_class: 'et-hud-btn-dismiss'});
 
         this._equipBtn.connect('clicked', () => {

@@ -2249,16 +2249,62 @@ async fn ledger_hold_triage_handler(
     let snap = state.snapshot.read().await.clone();
     let key = LedgerStore::active_key_for_snapshot(&snap);
     let lang = state.ai_config.read().await.response_language.clone();
-    let held = {
+    let stashed = {
         let mut store = state.ledger_store.write().await;
         let ledger = store.get_or_create_mut(&key);
-        let res = hold_triage_drop(ledger, &eval_id);
-        if res.is_some() {
-            reconcile_stash_with_snapshot(ledger, &snap, &lang, None);
+        let pos = ledger.triage_items.iter().position(|t| t.id == eval_id);
+        match pos {
+            None => false,
+            Some(idx) => {
+                let is_gear = ledger.triage_items[idx].item.slot != GearSlot::Unknown
+                    || ledger.triage_items[idx].item.category == "equipment";
+                if is_gear {
+                    let _ = hold_triage_drop(ledger, &eval_id);
+                } else {
+                    let drop = ledger.triage_items.remove(idx);
+                    let entry = drop
+                        .item
+                        .raw_text
+                        .as_deref()
+                        .and_then(|raw| parse_poe2_clipboard_any(raw, None).ok())
+                        .unwrap_or_else(|| {
+                            if drop.item.category == "gem" {
+                                ParsedClipboardEntry::Gem(CapturedGem {
+                                    id: drop.item.id.clone(),
+                                    name: drop.item.name.clone(),
+                                    kind: drop.item.base_type.clone(),
+                                    item_class: drop.item.item_class.clone(),
+                                    level: drop.item.item_level,
+                                    quality: drop.item.quality,
+                                    tags: drop.item.implicits.clone(),
+                                    cost: None,
+                                    cast_time: None,
+                                    requirements: drop.item.requirements.clone(),
+                                    mods: drop.item.explicits.clone(),
+                                    raw_text: drop.item.raw_text.clone(),
+                                    source: drop.item.source.clone(),
+                                    captured_at: drop.item.captured_at,
+                                })
+                            } else {
+                                ParsedClipboardEntry::Other(drop.item.clone())
+                            }
+                        });
+                    match classify_clipboard_entry_to_stash(entry, None, &lang) {
+                        StashCaptureOutcome::HeldGear(_) => {
+                            push_held_gear_drop(ledger, drop);
+                        }
+                        StashCaptureOutcome::Stack(stack_item, mode) => {
+                            upsert_stash_stack(&mut ledger.smart_stash, stack_item, mode);
+                        }
+                    }
+                    ledger.updated_at = Utc::now();
+                }
+                reconcile_stash_with_snapshot(ledger, &snap, &lang, None);
+                true
+            }
         }
-        res
     };
-    if held.is_none() {
+    if !stashed {
         return json_err(StatusCode::NOT_FOUND, "Triage item not found.").into_response();
     }
     let updated = state.persist_and_emit_active_ledger().await;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Bookmark, Camera, Check, Eye, Plus, X } from 'lucide-react';
+import { Archive, Camera, Check, Eye, Plus, X } from 'lucide-react';
 import {
   closeOverlayWindow,
   deleteTriageDrop,
@@ -407,7 +407,7 @@ export function OverlayHud() {
                   disabled={busy}
                   onClick={() => void handleHold(latestDrop.id)}
                 >
-                  <Bookmark size={12} strokeWidth={2} aria-hidden="true" />
+                  <Archive size={12} strokeWidth={2} aria-hidden="true" />
                 </button>
                 {latestDrop.item.explicits.length > 0 && (
                   <button
