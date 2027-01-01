@@ -183,6 +183,7 @@ export interface RuntimeStatus {
   log_watcher_active: boolean;
   overlay_open: boolean;
   overlay_mode: OverlayMode | string;
+  second_screen_open: boolean;
   gamepad_connected: boolean;
   ai_configured: boolean;
   ai_provider_label: string | null;

@@ -425,6 +425,8 @@ pub struct RuntimeStatus {
     #[serde(default)]
     pub overlay_mode: String,
     #[serde(default)]
+    pub second_screen_open: bool,
+    #[serde(default)]
     pub gamepad_connected: bool,
     #[serde(default)]
     pub ai_configured: bool,

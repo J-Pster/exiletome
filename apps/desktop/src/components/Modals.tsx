@@ -1,26 +1,37 @@
 import { ChangeEvent, ClipboardEvent, FormEvent, RefObject, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
-  Compass,
   Copy,
   Download,
-  Gamepad2,
   ImageUp,
+  KeyRound,
   Layers,
+  LogIn,
   Monitor,
   ShieldCheck,
+  Terminal,
   X,
 } from 'lucide-react';
 import { LOCAL_API_BASE } from '../api';
-import { SLOT_LABELS, UI_COPY } from '../i18n';
+import { COPY, SLOT_LABELS } from '../i18n';
 import {
+  AiConfigUpdate,
+  AiProviderKind,
   AiPublicStatus,
+  AiTestResult,
   CaptureMode,
   GearSlot,
   Language,
-  OverlayMode,
   RuntimeStatus,
 } from '../types';
+import {
+  GamepadGlyphStyle,
+  readGamepadStyle,
+  readOverlayOpacity,
+  writeGamepadStyle,
+  writeOverlayOpacity,
+} from '../utils/stats';
+import { GiGamepad, GiKeyboard } from './RpgIcons';
 
 const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 
@@ -43,143 +54,82 @@ const MANUAL_SLOTS: GearSlot[] = [
   'Jewel',
 ];
 
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
+const SUB_PROVIDERS: Array<{ id: AiProviderKind; label: string; cli: 'agy' | 'claude' | 'codex' }> = [
+  { id: 'antigravity_cli', label: 'Antigravity', cli: 'agy' },
+  { id: 'claude_cli', label: 'Claude Code', cli: 'claude' },
+  { id: 'codex_cli', label: 'Codex', cli: 'codex' },
+];
 
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
-    if (el.hidden || el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') {
-      return false;
-    }
-    const style = window.getComputedStyle(el);
-    return style.display !== 'none' && style.visibility !== 'hidden';
-  });
-}
+const API_PROVIDERS: Array<{ id: AiProviderKind; label: string }> = [
+  { id: 'gemini_api', label: 'Gemini API' },
+  { id: 'anthropic_api', label: 'Claude API' },
+  { id: 'openai_api', label: 'OpenAI API' },
+];
 
-interface UseDialogFocusOptions {
-  open: boolean;
-  onClose: () => void;
-  containerRef: RefObject<HTMLElement | null>;
-  initialFocusRef?: RefObject<HTMLElement | null>;
-  shouldRestoreFocusRef?: RefObject<boolean>;
-  returnFocusRef?: RefObject<HTMLElement | null>;
-}
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-function useDialogFocus({
-  open,
-  onClose,
-  containerRef,
-  initialFocusRef,
-  shouldRestoreFocusRef,
-  returnFocusRef,
-}: UseDialogFocusOptions) {
+function useModalFocus(
+  open: boolean,
+  onClose: () => void,
+  containerRef: RefObject<HTMLElement | null>,
+  initialRef?: RefObject<HTMLElement | null>,
+) {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
-
-    if (shouldRestoreFocusRef) {
-      shouldRestoreFocusRef.current = true;
-    }
-
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const container = containerRef.current;
-    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const explicitReturn = returnFocusRef?.current ?? null;
-    const previousFocus =
-      explicitReturn && document.contains(explicitReturn)
-        ? explicitReturn
-        : activeEl &&
-            activeEl !== document.body &&
-            (!container || !container.contains(activeEl)) &&
-            document.contains(activeEl)
-          ? activeEl
-          : null;
 
-    if (container) {
-      const preferred = initialFocusRef?.current;
-      if (preferred && container.contains(preferred) && !preferred.hasAttribute('disabled')) {
-        preferred.focus();
-      } else {
-        const focusables = getFocusableElements(container);
-        if (focusables.length > 0) {
-          focusables[0].focus();
-        } else {
-          container.focus();
-        }
-      }
+    if (initialRef?.current && container?.contains(initialRef.current)) {
+      initialRef.current.focus();
+    } else if (container) {
+      const first = container.querySelector<HTMLElement>(FOCUSABLE);
+      (first ?? container).focus();
     }
 
-    const onKeyDown = (e: KeyboardEvent) => {
+    const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopImmediatePropagation();
         onCloseRef.current();
         return;
       }
-      if (e.key !== 'Tab') return;
-
-      const currentContainer = containerRef.current;
-      if (!currentContainer) return;
-
-      const focusables = getFocusableElements(currentContainer);
-      if (focusables.length === 0) {
+      if (e.key !== 'Tab' || !containerRef.current) return;
+      const nodes = Array.from(containerRef.current.querySelectorAll<HTMLElement>(FOCUSABLE));
+      if (nodes.length === 0) return;
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
         e.preventDefault();
-        currentContainer.focus();
-        return;
-      }
-
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const currentActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-
-      if (!currentActive || !currentContainer.contains(currentActive)) {
-        e.preventDefault();
-        (e.shiftKey ? last : first).focus();
-        return;
-      }
-
-      if (e.shiftKey) {
-        if (currentActive === first || currentActive === currentContainer) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else if (currentActive === last) {
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
         e.preventDefault();
         first.focus();
       }
     };
 
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKey, true);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      const shouldRestore = shouldRestoreFocusRef ? shouldRestoreFocusRef.current : true;
-      if (shouldRestore && previousFocus && document.contains(previousFocus)) {
-        previousFocus.focus();
-      }
+      window.removeEventListener('keydown', onKey, true);
+      if (prev && document.contains(prev)) prev.focus();
     };
-  }, [open, containerRef, initialFocusRef, shouldRestoreFocusRef, returnFocusRef]);
+  }, [open, containerRef, initialRef]);
 }
 
-function readBlobAsBase64(file: Blob): Promise<string> {
+function readBlobAsDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => {
-      const res = typeof reader.result === 'string' ? reader.result : '';
-      resolve(res);
-    };
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
     reader.onerror = () => reject(new Error('Failed reading image file.'));
     reader.readAsDataURL(file);
   });
 }
 
-/* ==================== Universal Paste Item / Gem / Screenshot Modal ==================== */
-interface PasteItemDialogProps {
+/* ==================== Universal Paste / Screenshot Vision Modal ==================== */
+interface PasteModalProps {
   open: boolean;
   lang: Language;
   defaultSlot?: GearSlot;
@@ -190,7 +140,7 @@ interface PasteItemDialogProps {
   onEvaluateImage: (imageBase64: string, mimeType: string) => Promise<void>;
 }
 
-export function PasteItemDialog({
+export function PasteModal({
   open,
   lang,
   defaultSlot,
@@ -199,49 +149,44 @@ export function PasteItemDialog({
   onClose,
   onCapture,
   onEvaluateImage,
-}: PasteItemDialogProps) {
-  const t = UI_COPY[lang];
+}: PasteModalProps) {
+  const t = COPY[lang];
   const [text, setText] = useState('');
   const [slot, setSlot] = useState(defaultSlot ?? '');
-  const [mode, setMode] = useState<CaptureMode>(captureMode);
+  const [mode, setMode] = useState<CaptureMode>(defaultSlot ? 'equip' : captureMode);
   const [error, setError] = useState<string | null>(null);
   const [readingImage, setReadingImage] = useState(false);
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const isOpenRef = useRef(open);
-  isOpenRef.current = open;
-  const openSessionRef = useRef(0);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const defaultSlotRef = useRef(defaultSlot);
+  defaultSlotRef.current = defaultSlot;
+  const captureModeRef = useRef(captureMode);
+  captureModeRef.current = captureMode;
+  const sessionRef = useRef(0);
 
-  useDialogFocus({
-    open,
-    onClose,
-    containerRef: dialogRef,
-    initialFocusRef: textareaRef,
-  });
+  useModalFocus(open, onClose, dialogRef, textareaRef);
 
   useEffect(() => {
-    openSessionRef.current += 1;
+    sessionRef.current += 1;
     setError(null);
-    if (!open) {
-      setReadingImage(false);
+    setReadingImage(false);
+    if (open) {
+      const initialSlot = defaultSlotRef.current;
+      setSlot(initialSlot ?? '');
+      setMode(initialSlot ? 'equip' : captureModeRef.current);
     }
     return () => {
-      openSessionRef.current += 1;
+      sessionRef.current += 1;
     };
   }, [open]);
 
-  useEffect(() => {
-    if (open) {
-      setSlot(defaultSlot ?? '');
-      setMode(defaultSlot ? 'equip' : captureMode);
-    }
-  }, [open, defaultSlot, captureMode]);
-
   if (!open) return null;
 
-  const processImageFile = async (file: File) => {
+  const processImage = async (file: File) => {
     if (busy || readingImage) return;
     if (file.size === 0 || file.size > MAX_SCREENSHOT_BYTES) {
       setError('Image must be smaller than 8 MB.');
@@ -249,43 +194,36 @@ export function PasteItemDialog({
     }
     setError(null);
     setReadingImage(true);
-    const session = openSessionRef.current;
+    const sid = sessionRef.current;
     try {
-      const dataUrl = await readBlobAsBase64(file);
-      if (!isOpenRef.current || openSessionRef.current !== session) return;
+      const dataUrl = await readBlobAsDataUrl(file);
+      if (!openRef.current || sessionRef.current !== sid) return;
       await onEvaluateImage(dataUrl, file.type || 'image/png');
-      if (isOpenRef.current && openSessionRef.current === session) {
-        onClose();
-      }
+      if (openRef.current && sessionRef.current === sid) onClose();
     } catch (err) {
-      if (isOpenRef.current && openSessionRef.current === session) {
+      if (openRef.current && sessionRef.current === sid) {
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      if (isOpenRef.current && openSessionRef.current === session) {
-        setReadingImage(false);
-      }
+      if (openRef.current && sessionRef.current === sid) setReadingImage(false);
     }
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = Array.from(e.clipboardData.items);
-    const imgItem = items.find((i) => i.type.startsWith('image/'));
+    const imgItem = Array.from(e.clipboardData.items).find((i) => i.type.startsWith('image/'));
     if (imgItem) {
       const file = imgItem.getAsFile();
       if (file) {
         e.preventDefault();
-        void processImageFile(file);
+        void processImage(file);
       }
     }
   };
 
-  const handleImageSelect = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
     e.target.value = '';
-    if (file) {
-      void processImageFile(file);
-    }
+    if (f) void processImage(f);
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -293,111 +231,104 @@ export function PasteItemDialog({
     if (readingImage) return;
     const trimmed = text.trim();
     if (!trimmed) {
-      setError(t.paste.validationEmpty);
+      setError(t.paste.emptyErr);
       textareaRef.current?.focus();
       return;
     }
     setError(null);
-    const submitSession = openSessionRef.current;
+    const sid = sessionRef.current;
     try {
-      await onCapture(trimmed, mode === 'equip' ? slot || undefined : undefined, mode);
-      if (isOpenRef.current && openSessionRef.current === submitSession) {
+      const effectiveSlot = mode === 'equip' ? slot || undefined : undefined;
+      await onCapture(trimmed, effectiveSlot, mode);
+      if (openRef.current && sessionRef.current === sid) {
         setText('');
         onClose();
       }
     } catch (err) {
-      if (isOpenRef.current && openSessionRef.current === submitSession) {
+      if (openRef.current && sessionRef.current === sid) {
         setError(err instanceof Error ? err.message : String(err));
       }
     }
   };
 
   return (
-    <div className="backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={onClose}>
       <div
         ref={dialogRef}
-        className="dialog"
+        className="rpg-modal"
         role="dialog"
         aria-modal="true"
-        aria-labelledby="paste-dialog-title"
+        aria-labelledby="paste-modal-title"
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="dialog-head">
-          <h2 id="paste-dialog-title" className="dialog-title">
+        <div className="modal-head">
+          <h2 id="paste-modal-title" className="modal-title">
             {t.paste.title}
           </h2>
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon"
-            aria-label="Close"
-            onClick={onClose}
-          >
-            <X size={16} strokeWidth={1.75} aria-hidden="true" />
+          <button type="button" className="btn-icon-quiet" aria-label="Close" onClick={onClose}>
+            <X size={16} strokeWidth={2} aria-hidden="true" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div className="field-label-row">
-            <div className="lang-toggle" role="group" aria-label="Capture mode">
+        <form onSubmit={handleSubmit} className="modal-form">
+          <div className="modal-row-split">
+            <div className="seg-pill" role="group" aria-label="Capture Mode">
               <button
                 type="button"
-                className={mode === 'equip' ? 'active' : ''}
+                className={mode === 'equip' ? 'is-active' : ''}
                 onClick={() => setMode('equip')}
               >
-                {t.gear.modeEquip}
+                {t.char.modeEquip}
               </button>
               <button
                 type="button"
-                className={mode === 'evaluate' ? 'active' : ''}
+                className={mode === 'evaluate' ? 'is-active' : ''}
                 onClick={() => setMode('evaluate')}
               >
-                {t.gear.modeEvaluate}
+                {t.char.modeEval}
               </button>
             </div>
 
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn-rpg btn-sm"
               disabled={busy || readingImage}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => fileRef.current?.click()}
             >
               <ImageUp size={13} strokeWidth={1.75} aria-hidden="true" />
               <span>{t.paste.uploadImage}</span>
             </button>
             <input
-              ref={fileInputRef}
+              ref={fileRef}
               type="file"
               accept="image/png,image/jpeg,image/webp"
               style={{ display: 'none' }}
-              onChange={handleImageSelect}
+              onChange={handleFileChange}
             />
           </div>
 
-          <div className="field-group">
-            <textarea
-              ref={textareaRef}
-              className="textarea"
-              value={text}
-              onPaste={handlePaste}
-              onChange={(e) => {
-                setText(e.target.value);
-                if (error) setError(null);
-              }}
-              placeholder={t.paste.placeholder}
-              aria-label={t.paste.title}
-              aria-describedby={error ? 'paste-err' : undefined}
-            />
-            {error && (
-              <span id="paste-err" className="field-error">
-                {error}
-              </span>
-            )}
-          </div>
+          <textarea
+            ref={textareaRef}
+            className="rpg-textarea"
+            value={text}
+            onPaste={handlePaste}
+            onChange={(e) => {
+              setText(e.target.value);
+              if (error) setError(null);
+            }}
+            placeholder={t.paste.placeholder}
+            aria-label={t.paste.title}
+          />
+          {error && (
+            <div className="setup-feedback is-err" role="alert">
+              {error}
+            </div>
+          )}
 
           {mode === 'equip' && (
             <select
-              className="select"
+              className="rpg-select"
               value={slot}
               onChange={(e) => setSlot(e.target.value)}
               aria-label={t.paste.slotAuto}
@@ -411,12 +342,12 @@ export function PasteItemDialog({
             </select>
           )}
 
-          <div className="dialog-actions">
-            <button type="button" className="btn btn-ghost" onClick={onClose}>
-              {t.paste.cancel}
+          <div className="modal-foot">
+            <button type="button" className="btn-rpg btn-ghost btn-sm" onClick={onClose}>
+              {t.strat.cancel}
             </button>
-            <button type="submit" className="btn btn-primary" disabled={busy || readingImage}>
-              <span>{mode === 'evaluate' ? t.paste.submitEval : t.paste.submit}</span>
+            <button type="submit" className="btn-rpg btn-gold btn-sm" disabled={busy || readingImage}>
+              {mode === 'evaluate' ? t.paste.submitEval : t.paste.submitEquip}
             </button>
           </div>
         </form>
@@ -425,9 +356,12 @@ export function PasteItemDialog({
   );
 }
 
-/* ==================== Settings Slide-Over Sheet ==================== */
-interface SettingsSheetProps {
+/* ==================== Purposeful Commands & Settings Modal ==================== */
+export type SettingsTab = 'commands' | 'ai' | 'hud';
+
+interface SettingsModalProps {
   open: boolean;
+  initialTab?: SettingsTab;
   lang: Language;
   status: RuntimeStatus | null;
   aiStatus: AiPublicStatus | null;
@@ -436,16 +370,18 @@ interface SettingsSheetProps {
   busy: boolean;
   onClose: () => void;
   onSetLang: (lang: Language) => void;
-  onConfigureAi: () => void;
-  onOpenOverlay: (mode: OverlayMode) => void;
-  onCloseOverlay: () => void;
+  onSaveAiConfig: (update: AiConfigUpdate) => Promise<AiPublicStatus | void>;
+  onLaunchCliLogin: (provider: AiProviderKind) => Promise<void>;
+  onTestAi: () => Promise<AiTestResult>;
+  onToggleOverlay: () => void;
+  onToggleSecondScreen: () => void;
   onExportBuild: () => void;
-  onToggleCtrlC: () => void;
   onCopyJson: () => void;
 }
 
-export function SettingsSheet({
+export function SettingsModal({
   open,
+  initialTab = 'commands',
   lang,
   status,
   aiStatus,
@@ -454,239 +390,532 @@ export function SettingsSheet({
   busy,
   onClose,
   onSetLang,
-  onConfigureAi,
-  onOpenOverlay,
-  onCloseOverlay,
+  onSaveAiConfig,
+  onLaunchCliLogin,
+  onTestAi,
+  onToggleOverlay,
+  onToggleSecondScreen,
   onExportBuild,
-  onToggleCtrlC,
   onCopyJson,
-}: SettingsSheetProps) {
-  const t = UI_COPY[lang];
-  const sheetRef = useRef<HTMLElement>(null);
-  const restoreFocusOnCloseRef = useRef(true);
+}: SettingsModalProps) {
+  const t = COPY[lang];
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [glyphStyle, setGlyphStyle] = useState<GamepadGlyphStyle>(readGamepadStyle);
+  const [opacity, setOpacity] = useState<number>(readOverlayOpacity);
 
-  useDialogFocus({
-    open,
-    onClose,
-    containerRef: sheetRef,
-    shouldRestoreFocusRef: restoreFocusOnCloseRef,
-  });
+  // AI provider local state
+  const [provider, setProvider] = useState<AiProviderKind>(aiStatus?.provider ?? 'antigravity_cli');
+  const [apiKey, setApiKey] = useState('');
+  const [model, setModel] = useState(aiStatus?.model ?? '');
+  const [testRes, setTestRes] = useState<AiTestResult | null>(null);
+  const [testErr, setTestErr] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+
+  const modalRef = useRef<HTMLDivElement>(null);
+  const aiStatusRef = useRef(aiStatus);
+  aiStatusRef.current = aiStatus;
+  const syncedAiOnOpenRef = useRef(false);
+  useModalFocus(open, onClose, modalRef);
+
+  useEffect(() => {
+    if (open) {
+      setTab(initialTab);
+      setOpacity(readOverlayOpacity());
+      setApiKey('');
+      setTestRes(null);
+      setTestErr(null);
+      if (aiStatusRef.current) {
+        setProvider(aiStatusRef.current.provider);
+        setModel(aiStatusRef.current.model);
+        syncedAiOnOpenRef.current = true;
+      } else {
+        syncedAiOnOpenRef.current = false;
+      }
+    } else {
+      setApiKey('');
+      syncedAiOnOpenRef.current = false;
+    }
+  }, [open, initialTab]);
+
+  useEffect(() => {
+    if (open && aiStatus && !syncedAiOnOpenRef.current) {
+      setProvider(aiStatus.provider);
+      setModel(aiStatus.model);
+      syncedAiOnOpenRef.current = true;
+    }
+  }, [open, aiStatus]);
 
   if (!open) return null;
 
-  const ctrlCOn = Boolean(status?.clipboard_watcher_enabled);
-  const overlayOpen = Boolean(status?.overlay_open);
-  const overlayMode: OverlayMode = status?.overlay_mode === 'dock' ? 'dock' : 'overlay';
+  const isApiKey =
+    provider === 'gemini_api' || provider === 'anthropic_api' || provider === 'openai_api';
+  const hasSavedKey =
+    (provider === 'gemini_api' && Boolean(aiStatus?.has_gemini_key)) ||
+    (provider === 'anthropic_api' && Boolean(aiStatus?.has_anthropic_key)) ||
+    (provider === 'openai_api' && Boolean(aiStatus?.has_openai_key));
+  const cliInstalled =
+    (provider === 'antigravity_cli' && Boolean(aiStatus?.agy_cli.installed)) ||
+    (provider === 'claude_cli' && Boolean(aiStatus?.claude_cli.installed)) ||
+    (provider === 'codex_cli' && Boolean(aiStatus?.codex_cli.installed));
+
+  const persistProvider = async (): Promise<void> => {
+    const update: AiConfigUpdate = {
+      provider,
+      model: model.trim(),
+      response_language: lang,
+    };
+    const trimmed = apiKey.trim();
+    if (trimmed) {
+      if (provider === 'gemini_api') update.gemini_api_key = trimmed;
+      if (provider === 'anthropic_api') update.anthropic_api_key = trimmed;
+      if (provider === 'openai_api') update.openai_api_key = trimmed;
+    }
+    await onSaveAiConfig(update);
+    setApiKey('');
+  };
+
+  const saveProvider = async (e: FormEvent) => {
+    e.preventDefault();
+    setTestErr(null);
+    setTestRes(null);
+    try {
+      await persistProvider();
+    } catch (err) {
+      setTestErr(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const runTest = async () => {
+    setTesting(true);
+    setTestErr(null);
+    setTestRes(null);
+    try {
+      await persistProvider();
+      const res = await onTestAi();
+      setTestRes(res);
+    } catch (err) {
+      setTestErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const padBtn = (xbox: string, ps: string) => (glyphStyle === 'playstation' ? ps : xbox);
 
   return (
-    <div className="backdrop sheet-align" onClick={onClose}>
-      <aside
-        ref={sheetRef}
-        className="sheet"
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        ref={modalRef}
+        className="rpg-modal is-wide"
         role="dialog"
         aria-modal="true"
-        aria-labelledby="settings-sheet-title"
+        aria-labelledby="settings-modal-title"
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="dialog-head">
-          <h2 id="settings-sheet-title" className="dialog-title">
+        <div className="modal-head">
+          <h2 id="settings-modal-title" className="modal-title">
             {t.settings.title}
           </h2>
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon"
-            aria-label="Close"
-            onClick={onClose}
-          >
-            <X size={16} strokeWidth={1.75} aria-hidden="true" />
+          <button type="button" className="btn-icon-quiet" aria-label="Close" onClick={onClose}>
+            <X size={16} strokeWidth={2} aria-hidden="true" />
           </button>
         </div>
 
-        {/* AI Strategist Section */}
-        <div className="sheet-section">
-          <div className="sheet-heading">{t.settings.aiSection}</div>
-          <div className="setting-row">
-            <div>
-              <div className="setting-label">{t.settings.aiRow}</div>
-              <div className="setting-sub">
-                {aiStatus?.provider_label ?? 'Antigravity (Gemini)'}
-              </div>
-            </div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                restoreFocusOnCloseRef.current = false;
-                onClose();
-                onConfigureAi();
-              }}
-            >
-              <Compass size={13} strokeWidth={1.75} aria-hidden="true" />
-              <span>{t.settings.aiConfigure}</span>
-            </button>
-          </div>
+        {/* 3 Clean Modal Tabs: Comandos | Provedor IA | HUD & Sistema */}
+        <div className="drawer-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'commands'}
+            className={`drawer-tab ${tab === 'commands' ? 'is-active' : ''}`}
+            onClick={() => setTab('commands')}
+          >
+            <GiGamepad size={14} aria-hidden="true" />
+            <span>{t.settings.tabCommands}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'ai'}
+            className={`drawer-tab ${tab === 'ai' ? 'is-active' : ''}`}
+            onClick={() => setTab('ai')}
+          >
+            <Terminal size={13} strokeWidth={1.75} aria-hidden="true" />
+            <span>{t.settings.tabAi}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'hud'}
+            className={`drawer-tab ${tab === 'hud' ? 'is-active' : ''}`}
+            onClick={() => setTab('hud')}
+          >
+            <Layers size={13} strokeWidth={1.75} aria-hidden="true" />
+            <span>{t.settings.tabHud}</span>
+          </button>
         </div>
 
-        {/* Overlay & Controller Section */}
-        <div className="sheet-section">
-          <div className="sheet-heading">{t.settings.overlaySection}</div>
+        {/* TAB 1: COMANDOS (Keyboard + Controller Bindings) */}
+        {tab === 'commands' && (
+          <div className="modal-body-grid">
+            {/* Keyboard Column */}
+            <div className="cmd-group">
+              <div className="cmd-group-head">
+                <span className="cmd-group-title">
+                  <GiKeyboard size={16} className="gold-icon" aria-hidden="true" />
+                  <span>{t.settings.keyboardGroup}</span>
+                </span>
+              </div>
 
-          <div className="setting-row-block">
-            <div className="setting-label">{t.settings.overlayModeRow}</div>
-            <div className="wizard-btn-row">
-              <button
-                type="button"
-                className={`btn btn-sm ${overlayOpen && overlayMode === 'overlay' ? 'btn-ok' : ''}`}
-                onClick={() => onOpenOverlay('overlay')}
-              >
-                <Layers size={13} strokeWidth={1.75} aria-hidden="true" />
-                <span>{t.overlay.modeOverlay}</span>
-              </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${overlayOpen && overlayMode === 'dock' ? 'btn-ok' : ''}`}
-                onClick={() => onOpenOverlay('dock')}
-              >
-                <Monitor size={13} strokeWidth={1.75} aria-hidden="true" />
-                <span>{t.overlay.modeDock}</span>
-              </button>
-              {overlayOpen && (
-                <button type="button" className="btn btn-ghost btn-sm" onClick={onCloseOverlay}>
-                  <span>{t.settings.closeHud}</span>
+              <div className="cmd-list">
+                <div className="cmd-row">
+                  <div className="cmd-info">
+                    <span className="cmd-label">{t.settings.cmdCapture}</span>
+                    <span className="cmd-desc">{t.settings.cmdCaptureDesc}</span>
+                  </div>
+                  <div className="keycap-seq">
+                    <kbd className="keycap">Ctrl</kbd>
+                    <kbd className="keycap">C</kbd>
+                  </div>
+                </div>
+
+                <div className="cmd-row">
+                  <div className="cmd-info">
+                    <span className="cmd-label">{t.settings.cmdAdvanced}</span>
+                    <span className="cmd-desc">{t.settings.cmdAdvancedDesc}</span>
+                  </div>
+                  <div className="keycap-seq">
+                    <kbd className="keycap">Ctrl</kbd>
+                    <kbd className="keycap">Alt</kbd>
+                    <kbd className="keycap">C</kbd>
+                  </div>
+                </div>
+
+                <div className="cmd-row">
+                  <div className="cmd-info">
+                    <span className="cmd-label">{t.settings.cmdClose}</span>
+                    <span className="cmd-desc">{t.settings.cmdCloseDesc}</span>
+                  </div>
+                  <div className="keycap-seq">
+                    <kbd className="keycap">Esc</kbd>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Controller Column */}
+            <div className="cmd-group">
+              <div className="cmd-group-head">
+                <span className="cmd-group-title">
+                  <GiGamepad size={16} className="gold-icon" aria-hidden="true" />
+                  <span>{t.settings.controllerGroup}</span>
+                </span>
+
+                <div className="cmd-group-right">
+                  <span className={`rpg-chip ${gamepadActive ? 'chip-ok' : ''}`}>
+                    {gamepadActive ? t.settings.connected : t.settings.disconnected}
+                  </span>
+                  <div className="seg-pill" role="group" aria-label="Controller Glyphs">
+                    <button
+                      type="button"
+                      className={glyphStyle === 'xbox' ? 'is-active' : ''}
+                      onClick={() => {
+                        setGlyphStyle('xbox');
+                        writeGamepadStyle('xbox');
+                      }}
+                    >
+                      Xbox
+                    </button>
+                    <button
+                      type="button"
+                      className={glyphStyle === 'playstation' ? 'is-active' : ''}
+                      onClick={() => {
+                        setGlyphStyle('playstation');
+                        writeGamepadStyle('playstation');
+                      }}
+                    >
+                      PS
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="cmd-list">
+                <div className="cmd-row">
+                  <div className="cmd-info">
+                    <span className="cmd-label">{t.settings.cmdScan}</span>
+                    <span className="cmd-desc">{t.settings.cmdScanDesc}</span>
+                  </div>
+                  <div className="keycap-seq">
+                    <kbd className="keycap is-pad">{padBtn('LB', 'L1')}</kbd>
+                    <kbd className="keycap is-pad">{padBtn('RB', 'R1')}</kbd>
+                    <kbd className="keycap is-pad is-y">{padBtn('Y', '△')}</kbd>
+                  </div>
+                </div>
+
+                <div className="cmd-row">
+                  <div className="cmd-info">
+                    <span className="cmd-label">{t.settings.cmdOverlay}</span>
+                    <span className="cmd-desc">{t.settings.cmdOverlayDesc}</span>
+                  </div>
+                  <div className="keycap-seq">
+                    <kbd className="keycap is-pad">{padBtn('LB', 'L1')}</kbd>
+                    <kbd className="keycap is-pad">{padBtn('RB', 'R1')}</kbd>
+                    <kbd className="keycap is-pad is-x">{padBtn('X', '□')}</kbd>
+                  </div>
+                </div>
+
+                <div className="cmd-row">
+                  <div className="cmd-info">
+                    <span className="cmd-label">{t.settings.cmdSecondScreen}</span>
+                    <span className="cmd-desc">{t.settings.cmdSecondScreenDesc}</span>
+                  </div>
+                  <div className="keycap-seq">
+                    <kbd className="keycap is-pad">{padBtn('LB', 'L1')}</kbd>
+                    <kbd className="keycap is-pad">{padBtn('RB', 'R1')}</kbd>
+                    <kbd className="keycap is-pad is-b">{padBtn('B', '○')}</kbd>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: AI PROVIDER & LANGUAGE */}
+        {tab === 'ai' && (
+          <form onSubmit={saveProvider} className="modal-ai-body">
+            <div className="provider-cards-row">
+              {SUB_PROVIDERS.map((p) => {
+                const info =
+                  p.cli === 'agy'
+                    ? aiStatus?.agy_cli
+                    : p.cli === 'claude'
+                      ? aiStatus?.claude_cli
+                      : aiStatus?.codex_cli;
+                const active = provider === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`rpg-provider-card ${active ? 'is-selected' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => {
+                      syncedAiOnOpenRef.current = true;
+                      setProvider(p.id);
+                      setModel('');
+                      setTestRes(null);
+                      setTestErr(null);
+                    }}
+                  >
+                    <Terminal size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span className="rpg-provider-name">{p.label}</span>
+                    <span className={`rpg-chip ${info?.installed ? 'chip-ok' : ''}`}>
+                      {info?.installed ? t.settings.cliReady : t.settings.cliMissing}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="provider-cards-row">
+              {API_PROVIDERS.map((p) => {
+                const saved =
+                  (p.id === 'gemini_api' && aiStatus?.has_gemini_key) ||
+                  (p.id === 'anthropic_api' && aiStatus?.has_anthropic_key) ||
+                  (p.id === 'openai_api' && aiStatus?.has_openai_key);
+                const active = provider === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`rpg-provider-card ${active ? 'is-selected' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => {
+                      syncedAiOnOpenRef.current = true;
+                      setProvider(p.id);
+                      setModel('');
+                      setTestRes(null);
+                      setTestErr(null);
+                    }}
+                  >
+                    <KeyRound size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span className="rpg-provider-name">{p.label}</span>
+                    <span className={`rpg-chip ${saved ? 'chip-ok' : ''}`}>
+                      {saved ? t.settings.keySaved : 'API Key'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="provider-config-bar">
+              {isApiKey && (
+                <input
+                  type="password"
+                  className="rpg-input"
+                  value={apiKey}
+                  onChange={(e) => {
+                    syncedAiOnOpenRef.current = true;
+                    setApiKey(e.target.value);
+                  }}
+                  placeholder={hasSavedKey ? t.settings.apiKeySaved : t.settings.apiKeyLabel}
+                  aria-label={t.settings.apiKeyLabel}
+                />
+              )}
+              <input
+                className="rpg-input"
+                value={model}
+                onChange={(e) => {
+                  syncedAiOnOpenRef.current = true;
+                  setModel(e.target.value);
+                }}
+                placeholder={t.settings.modelPlaceholder}
+                aria-label={t.settings.modelLabel}
+              />
+              {!isApiKey && (
+                <button
+                  type="button"
+                  className="btn-rpg btn-sm"
+                  disabled={!cliInstalled}
+                  onClick={() =>
+                    void onLaunchCliLogin(provider).catch((err) =>
+                      setTestErr(err instanceof Error ? err.message : String(err)),
+                    )
+                  }
+                >
+                  <LogIn size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{t.settings.signIn}</span>
                 </button>
               )}
-            </div>
-          </div>
-
-          <div className="setting-row-block">
-            <div className="setting-row">
-              <span className="setting-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Gamepad2 size={15} strokeWidth={1.75} aria-hidden="true" />
-                {t.settings.gamepadRow}
-              </span>
-              <span className={`kv-val ${gamepadActive ? 'ok' : ''}`}>
-                {gamepadActive ? t.settings.gamepadConnected : t.settings.gamepadDisconnected}
-              </span>
-            </div>
-            <div className="setting-sub">{t.settings.gamepadChordsSub}</div>
-          </div>
-        </div>
-
-        {/* Capture & Export */}
-        <div className="sheet-section">
-          <div className="sheet-heading">{t.settings.accountSection}</div>
-
-          <div className="setting-row">
-            <div>
-              <div className="setting-label">{t.settings.ctrlCRow}</div>
-              <div className="setting-sub">{t.settings.ctrlCSub}</div>
-            </div>
-            <button
-              type="button"
-              className={`pill-toggle ${ctrlCOn ? 'on' : ''}`}
-              aria-pressed={ctrlCOn}
-              onClick={onToggleCtrlC}
-            >
-              <span>{ctrlCOn ? 'ON' : 'OFF'}</span>
-            </button>
-          </div>
-
-          <div className="setting-row">
-            <div className="setting-label">{t.settings.buildPlannerRow}</div>
-            <button type="button" className="btn btn-sm" disabled={busy} onClick={onExportBuild}>
-              <Download size={13} strokeWidth={1.75} aria-hidden="true" />
-              <span>{t.status.exportBuild}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Language */}
-        <div className="sheet-section">
-          <div className="sheet-heading">{t.settings.languageSection}</div>
-          <div className="setting-row">
-            <div className="lang-toggle" role="group" aria-label={t.settings.languageSection}>
-              <button
-                type="button"
-                className={lang === 'en' ? 'active' : ''}
-                onClick={() => onSetLang('en')}
-              >
-                English
+              <button type="submit" className="btn-rpg btn-gold btn-sm" disabled={busy}>
+                {t.settings.save}
               </button>
               <button
                 type="button"
-                className={lang === 'pt-BR' ? 'active' : ''}
-                onClick={() => onSetLang('pt-BR')}
+                className="btn-rpg btn-sm"
+                disabled={testing}
+                onClick={() => void runTest()}
               >
-                Português
+                {testing ? t.settings.testing : t.settings.test}
               </button>
             </div>
-          </div>
-        </div>
 
-        {/* System & Safety */}
-        <div className="sheet-section">
-          <div className="sheet-heading">{t.settings.systemSection}</div>
-          <div className="setting-row">
-            <span
-              className="setting-label"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-            >
-              <ShieldCheck
-                size={15}
-                strokeWidth={1.75}
-                style={{ color: 'var(--ok)' }}
-                aria-hidden="true"
-              />
-              {t.settings.tosRow}
-            </span>
-            <span className="kv-val ok">{t.settings.tosVal}</span>
-          </div>
-
-          <div className="setting-row" title={status?.paths.client_log_path ?? ''}>
-            <span className="setting-label">{t.settings.clientLogRow}</span>
-            <span className={`kv-val ${status?.paths.client_log_path ? 'ok' : ''}`}>
-              {status?.paths.client_log_path ? t.settings.detected : t.settings.notFound}
-            </span>
-          </div>
-
-          <div className="setting-row" title={status?.paths.build_planner_dir ?? ''}>
-            <span className="setting-label">{t.settings.buildDirRow}</span>
-            <span className={`kv-val ${status?.paths.build_planner_dir ? 'ok' : ''}`}>
-              {status?.paths.build_planner_dir ? t.settings.detected : t.settings.notFound}
-            </span>
-          </div>
-
-          <div className="setting-row-block">
-            <div className="setting-row">
-              <span className="setting-label">{t.settings.localApiRow}</span>
-              <span className="kv-mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                {apiOnline && (
-                  <CheckCircle2
-                    size={13}
-                    strokeWidth={1.75}
-                    style={{ color: 'var(--ok)' }}
-                    aria-hidden="true"
-                  />
-                )}
-                {status?.api_url ?? LOCAL_API_BASE}
-              </span>
-            </div>
-            {status?.api_error && (
-              <div className="setting-error" role="alert">
-                {status.api_error}
+            {testRes && (
+              <div className="setup-feedback is-ok">
+                {testRes.message} ({testRes.latency_ms}ms)
               </div>
             )}
-          </div>
+            {testErr && (
+              <div className="setup-feedback is-err" role="alert">
+                {testErr}
+              </div>
+            )}
 
-          <div className="setting-row" style={{ marginTop: 4 }}>
-            <button type="button" className="btn btn-sm" style={{ width: '100%' }} onClick={onCopyJson}>
-              <Copy size={13} strokeWidth={1.75} aria-hidden="true" />
-              <span>{t.status.copyJson}</span>
-            </button>
+            <div className="modal-row-split modal-lang-row">
+              <span className="cmd-label">{t.settings.language}</span>
+              <div className="seg-pill" role="group" aria-label={t.settings.language}>
+                <button
+                  type="button"
+                  className={lang === 'pt-BR' ? 'is-active' : ''}
+                  onClick={() => onSetLang('pt-BR')}
+                >
+                  Português
+                </button>
+                <button
+                  type="button"
+                  className={lang === 'en' ? 'is-active' : ''}
+                  onClick={() => onSetLang('en')}
+                >
+                  English
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+
+        {/* TAB 3: HUD, OVERLAY OPACITY & SYSTEM */}
+        {tab === 'hud' && (
+          <div className="modal-hud-body">
+            <div className="hud-setting-card">
+              <div className="modal-row-split">
+                <span className="cmd-label">{t.settings.opacityLabel}</span>
+                <span className="rpg-chip chip-gold">{Math.round(opacity * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min="0.45"
+                max="0.95"
+                step="0.05"
+                value={opacity}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setOpacity(v);
+                  writeOverlayOpacity(v);
+                }}
+                aria-label={t.settings.opacityLabel}
+                className="rpg-range"
+              />
+              <div className="hud-btn-pair">
+                <button
+                  type="button"
+                  className={`btn-rpg btn-sm ${status?.overlay_open ? 'btn-ok' : 'btn-gold'}`}
+                  onClick={onToggleOverlay}
+                >
+                  <Layers size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{status?.overlay_open ? t.settings.closeOverlay : t.settings.openOverlay}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`btn-rpg btn-sm ${status?.second_screen_open ? 'btn-ok' : ''}`}
+                  onClick={onToggleSecondScreen}
+                >
+                  <Monitor size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>
+                    {status?.second_screen_open ? t.settings.closeSecond : t.settings.openSecond}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="hud-setting-card">
+              <div className="hud-btn-pair">
+                <button type="button" className="btn-rpg btn-sm" disabled={busy} onClick={onExportBuild}>
+                  <Download size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{t.settings.exportBuild}</span>
+                </button>
+                <button type="button" className="btn-rpg btn-sm" onClick={onCopyJson}>
+                  <Copy size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{t.settings.copyJson}</span>
+                </button>
+              </div>
+
+              <div className="sys-pills-row">
+                <span className="rpg-chip chip-ok">
+                  <ShieldCheck size={12} strokeWidth={2} aria-hidden="true" />
+                  <span>{t.settings.tosBadge}</span>
+                </span>
+                <span
+                  className={`rpg-chip ${status?.paths.client_log_path ? 'chip-ok' : ''}`}
+                  title={status?.paths.client_log_path ?? ''}
+                >
+                  {t.settings.clientLog}: {status?.paths.client_log_path ? t.settings.detected : t.settings.missing}
+                </span>
+                <span
+                  className={`rpg-chip ${status?.paths.build_planner_dir ? 'chip-ok' : ''}`}
+                  title={status?.paths.build_planner_dir ?? ''}
+                >
+                  {t.settings.buildDir}: {status?.paths.build_planner_dir ? t.settings.detected : t.settings.missing}
+                </span>
+                <span className={`rpg-chip ${apiOnline ? 'chip-ok' : 'chip-danger'}`}>
+                  {apiOnline && <CheckCircle2 size={11} strokeWidth={2} aria-hidden="true" />}
+                  <span>{status?.api_url ?? LOCAL_API_BASE}</span>
+                </span>
+              </div>
+            </div>
           </div>
-        </div>
-      </aside>
+        )}
+      </div>
     </div>
   );
 }

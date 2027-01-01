@@ -96,6 +96,7 @@ pub struct CoreState {
     pub log_watcher_active: RwLock<bool>,
     pub overlay_open: RwLock<bool>,
     pub overlay_mode: RwLock<String>,
+    pub second_screen_open: RwLock<bool>,
     pub gamepad_connected: RwLock<bool>,
     pub oauth_client_id: RwLock<Option<String>>,
     pub oauth_contact_email: RwLock<String>,
@@ -148,6 +149,7 @@ impl CoreState {
             log_watcher_active: RwLock::new(false),
             overlay_open: RwLock::new(false),
             overlay_mode: RwLock::new("overlay".to_string()),
+            second_screen_open: RwLock::new(false),
             gamepad_connected: RwLock::new(false),
             oauth_client_id: RwLock::new(std::env::var("EXILETOME_GGG_CLIENT_ID").ok()),
             oauth_contact_email: RwLock::new(
@@ -489,6 +491,7 @@ impl CoreState {
             log_watcher_active: *self.log_watcher_active.read().await,
             overlay_open: *self.overlay_open.read().await,
             overlay_mode: self.overlay_mode.read().await.clone(),
+            second_screen_open: *self.second_screen_open.read().await,
             gamepad_connected: *self.gamepad_connected.read().await,
             ai_configured: ai_pub.configured,
             ai_provider_label: Some(ai_pub.provider_label),

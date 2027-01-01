@@ -5,6 +5,19 @@ All notable changes to **ExileTome** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2027-01-01
+
+### Changed & Added
+- **Complete Minimalist ARPG UI Redesign (`Split Grimoire`):**
+  - Replaced the entire legacy dashboard frontend with a zero-scroll (`100dvh`) warm volcanic obsidian & burnished brass RPG interface using locally bundled `Cinzel`, `IBM Plex Sans`, `IBM Plex Mono`, and `react-icons/gi` game iconography.
+  - Added an authentic anatomical PoE 2 Paperdoll Altar with rarity top-hairline indicators, elemental resistance micro-bars parsed directly from equipped EN/PT-BR gear, collapsed-by-default item details projected into an on-demand PoE Item Lens, and a single-expanded AI Drop Triage accordion.
+  - Rendered Strategist AI chat responses with real Markdown formatting (`react-markdown` + `remark-gfm`) and replaced the stacked Ledger prose sidebar with a clean 4-tab visual RPG Build Blueprint (`Passives`, `Priorities`, `Gems`, `Notes`) plus a collapsible summary.
+  - Persisted Strategist setup phase across tab switches and simplified onboarding to a direct 3 Build Paths chooser + "Customize with AI" flow.
+  - Replaced the legacy Settings drawer with a purposeful tabbed **Commands & Settings** modal (`Commands` with Keyboard + Xbox/PlayStation controller bindings, `AI Provider`, and `HUD & System`).
+- **True Semi-Transparent Overlay & Dedicated 2nd-Screen Monitor (`apps/desktop/src-tauri`):**
+  - Split the single secondary window into two distinct experiences: a true RGBA semi-transparent borderless in-game Overlay (`?view=overlay`, `.transparent(true)`, live opacity slider `45%–95%`) and a dedicated larger resizable 3-column **2nd-Screen Monitor Cockpit** (`?view=second-screen`, `1060×700`, `min 840×560`) with permanent Next Passives + Gems + Drop Triage.
+  - Added 3rd read-only gamepad chord **`LB+RB+B` (or `○`)** to toggle the 2nd-Screen Monitor window alongside `LB+RB+Y` (Vision Screen Scan) and `LB+RB+X` (Semi-Transparent Overlay).
+
 ## [0.3.0] - 2026-12-31
 
 ### Added

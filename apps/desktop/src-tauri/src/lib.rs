@@ -1,4 +1,5 @@
 use chrono::Utc;
+use exiletome_core::ai::AiPublicStatus;
 use exiletome_core::api::{serve_local_api, CoreEvent, CoreState, DEFAULT_API_PORT};
 use exiletome_core::clipboard::{
     is_poe_clipboard_item, parse_poe2_clipboard_any, ParsedClipboardEntry,
@@ -258,47 +259,41 @@ fn send_os_notification(summary: &str, body: &str) {
     }
 }
 
-/// Opens or reconfigures the dedicated secondary Overlay / 2nd-Monitor Dock HUD window.
+/// Opens or focuses the compact, semi-transparent, borderless always-on-top Overlay HUD.
 async fn open_or_configure_overlay(
     app: &AppHandle,
     core: &Arc<CoreState>,
     mode: &str,
 ) -> Result<(), String> {
-    let normalized_mode = if mode == "dock" { "dock" } else { "overlay" };
-    let is_overlay = normalized_mode == "overlay";
+    if mode == "dock" || mode == "second-screen" {
+        return open_second_screen_internal(app, core).await;
+    }
 
-    *core.overlay_mode.write().await = normalized_mode.to_string();
+    *core.overlay_mode.write().await = "overlay".to_string();
 
     if let Some(existing) = app.get_webview_window("overlay") {
-        let _ = existing.set_always_on_top(is_overlay);
-        let _ = existing.set_decorations(!is_overlay);
+        let _ = existing.set_always_on_top(true);
+        let _ = existing.set_decorations(false);
         let _ = existing.show();
-        if !is_overlay {
-            let _ = existing.set_focus();
-        }
         *core.overlay_open.write().await = true;
         core.emit_status_updated().await;
         return Ok(());
     }
-
-    let (w, h) = if is_overlay {
-        (420.0, 490.0)
-    } else {
-        (430.0, 580.0)
-    };
 
     let builder = WebviewWindowBuilder::new(
         app,
         "overlay",
         WebviewUrl::App("index.html?view=overlay".into()),
     )
-    .title("ExileTome HUD")
-    .inner_size(w, h)
-    .min_inner_size(360.0, 320.0)
+    .title("ExileTome Overlay")
+    .inner_size(340.0, 236.0)
+    .min_inner_size(270.0, 175.0)
     .resizable(true)
-    .decorations(!is_overlay)
-    .always_on_top(is_overlay)
-    .focused(!is_overlay);
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .focused(false);
 
     let win = builder.build().map_err(|e| e.to_string())?;
     let app_on_close = app.clone();
@@ -330,6 +325,64 @@ async fn close_overlay_internal(app: &AppHandle, core: &Arc<CoreState>) -> Resul
     Ok(())
 }
 
+/// Opens or focuses the dedicated, resizable 2nd-Screen Monitor Companion Dashboard window.
+/// Unlike the semi-transparent overlay, this is a larger, movable window designed specifically
+/// to sit on a second monitor with rich zero-scroll RPG telemetry.
+async fn open_second_screen_internal(app: &AppHandle, core: &Arc<CoreState>) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("second-screen") {
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        *core.second_screen_open.write().await = true;
+        core.emit_status_updated().await;
+        return Ok(());
+    }
+
+    let builder = WebviewWindowBuilder::new(
+        app,
+        "second-screen",
+        WebviewUrl::App("index.html?view=second-screen".into()),
+    )
+    .title("ExileTome — 2nd Screen Companion")
+    .inner_size(1060.0, 700.0)
+    .min_inner_size(840.0, 560.0)
+    .resizable(true)
+    .decorations(true)
+    .always_on_top(false)
+    .focused(true);
+
+    let win = builder.build().map_err(|e| e.to_string())?;
+    let app_on_close = app.clone();
+    let core_on_close = Arc::clone(core);
+    win.on_window_event(move |ev| {
+        if let tauri::WindowEvent::Destroyed = ev {
+            let app_inner = app_on_close.clone();
+            let core_inner = Arc::clone(&core_on_close);
+            tauri::async_runtime::spawn(async move {
+                if app_inner.get_webview_window("second-screen").is_none() {
+                    *core_inner.second_screen_open.write().await = false;
+                    core_inner.emit_status_updated().await;
+                }
+            });
+        }
+    });
+
+    *core.second_screen_open.write().await = true;
+    core.emit_status_updated().await;
+    Ok(())
+}
+
+async fn close_second_screen_internal(
+    app: &AppHandle,
+    core: &Arc<CoreState>,
+) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("second-screen") {
+        existing.close().map_err(|e| e.to_string())?;
+    }
+    *core.second_screen_open.write().await = false;
+    core.emit_status_updated().await;
+    Ok(())
+}
+
 #[tauri::command]
 async fn get_runtime_status(state: State<'_, DesktopState>) -> Result<RuntimeStatus, String> {
     Ok(state.core.runtime_status().await)
@@ -343,6 +396,11 @@ async fn get_snapshot(state: State<'_, DesktopState>) -> Result<LiveCharacterSna
 #[tauri::command]
 async fn get_ledger(state: State<'_, DesktopState>) -> Result<CharacterLedger, String> {
     Ok(state.core.active_ledger().await)
+}
+
+#[tauri::command]
+async fn get_ai_status(state: State<'_, DesktopState>) -> Result<AiPublicStatus, String> {
+    Ok(state.core.ai_config.read().await.public_status())
 }
 
 #[tauri::command]
@@ -380,6 +438,22 @@ async fn close_overlay_window(
     state: State<'_, DesktopState>,
 ) -> Result<(), String> {
     close_overlay_internal(&app, &state.core).await
+}
+
+#[tauri::command]
+async fn open_second_screen_window(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<(), String> {
+    open_second_screen_internal(&app, &state.core).await
+}
+
+#[tauri::command]
+async fn close_second_screen_window(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<(), String> {
+    close_second_screen_internal(&app, &state.core).await
 }
 
 #[tauri::command]
@@ -718,37 +792,42 @@ fn spawn_clipboard_watcher(
 struct GamepadButtonState {
     buttons: [bool; 32],
     prev_scan_chord: bool,
-    prev_toggle_chord: bool,
+    prev_overlay_chord: bool,
+    prev_second_screen_chord: bool,
 }
 
 #[cfg(target_os = "linux")]
 impl GamepadButtonState {
     /// Parses an 8-byte Linux `js_event` (`u32 time, i16 value, u8 type, u8 number`) and
-    /// returns `(scan_chord_rising, toggle_chord_rising)` for this device.
-    fn process_event(&mut self, buf: &[u8; 8]) -> (bool, bool) {
+    /// returns `(scan_chord_rising, overlay_chord_rising, second_screen_chord_rising)` for this device.
+    fn process_event(&mut self, buf: &[u8; 8]) -> (bool, bool, bool) {
         let value = i16::from_le_bytes([buf[4], buf[5]]);
         let is_init = (buf[6] & 0x80) != 0;
         let ev_type = buf[6] & !0x80;
         let number = buf[7] as usize;
         if ev_type != 1 || number >= self.buttons.len() {
-            return (false, false);
+            return (false, false, false);
         }
 
         self.buttons[number] = value != 0;
         let scan_chord_held = self.buttons[4] && self.buttons[5] && self.buttons[3];
-        let toggle_chord_held = self.buttons[4] && self.buttons[5] && self.buttons[2];
+        let overlay_chord_held = self.buttons[4] && self.buttons[5] && self.buttons[2];
+        let second_screen_chord_held = self.buttons[4] && self.buttons[5] && self.buttons[1];
 
         if is_init {
             self.prev_scan_chord = scan_chord_held;
-            self.prev_toggle_chord = toggle_chord_held;
-            return (false, false);
+            self.prev_overlay_chord = overlay_chord_held;
+            self.prev_second_screen_chord = second_screen_chord_held;
+            return (false, false, false);
         }
 
         let scan_rising = scan_chord_held && !self.prev_scan_chord;
-        let toggle_rising = toggle_chord_held && !self.prev_toggle_chord;
+        let overlay_rising = overlay_chord_held && !self.prev_overlay_chord;
+        let second_rising = second_screen_chord_held && !self.prev_second_screen_chord;
         self.prev_scan_chord = scan_chord_held;
-        self.prev_toggle_chord = toggle_chord_held;
-        (scan_rising, toggle_rising)
+        self.prev_overlay_chord = overlay_chord_held;
+        self.prev_second_screen_chord = second_screen_chord_held;
+        (scan_rising, overlay_rising, second_rising)
     }
 }
 
@@ -811,6 +890,7 @@ fn spawn_gamepad_chord_listener(
                 let mut was_connected = false;
                 let mut last_scan: Option<Instant> = None;
                 let mut last_toggle: Option<Instant> = None;
+                let mut last_second_toggle: Option<Instant> = None;
                 let mut last_rescan: Option<Instant> = None;
 
                 loop {
@@ -833,7 +913,7 @@ fn spawn_gamepad_chord_listener(
                         for _ in 0..MAX_EVENTS_PER_TICK {
                             match dev.file.read(&mut buf) {
                                 Ok(8) => {
-                                    let (scan_rising, toggle_rising) =
+                                    let (scan_rising, toggle_rising, second_rising) =
                                         dev.state.process_event(&buf);
 
                                     // LB (4) + RB (5) + Y/Triangle (3) => Passive Screen Scan
@@ -902,7 +982,7 @@ fn spawn_gamepad_chord_listener(
                                         });
                                     }
 
-                                    // LB (4) + RB (5) + X/Square (2) => Toggle Overlay HUD
+                                    // LB (4) + RB (5) + X/Square (2) => Toggle Semi-Transparent Overlay HUD
                                     if toggle_rising
                                         && last_toggle.is_none_or(|t| {
                                             t.elapsed() >= Duration::from_millis(900)
@@ -917,11 +997,33 @@ fn spawn_gamepad_chord_listener(
                                                 let _ =
                                                     close_overlay_internal(&app_ov, &core_ov).await;
                                             } else {
-                                                let mode = core_ov.overlay_mode.read().await.clone();
                                                 let _ = open_or_configure_overlay(
-                                                    &app_ov, &core_ov, &mode,
+                                                    &app_ov, &core_ov, "overlay",
                                                 )
                                                 .await;
+                                            }
+                                        });
+                                    }
+
+                                    // LB (4) + RB (5) + B/Circle (1) => Toggle 2nd-Screen Monitor Window
+                                    if second_rising
+                                        && last_second_toggle.is_none_or(|t| {
+                                            t.elapsed() >= Duration::from_millis(900)
+                                        })
+                                    {
+                                        last_second_toggle = Some(Instant::now());
+                                        let app_ss = app.clone();
+                                        let core_ss = Arc::clone(&core);
+                                        tauri::async_runtime::spawn(async move {
+                                            let is_open = *core_ss.second_screen_open.read().await;
+                                            if is_open {
+                                                let _ =
+                                                    close_second_screen_internal(&app_ss, &core_ss)
+                                                        .await;
+                                            } else {
+                                                let _ =
+                                                    open_second_screen_internal(&app_ss, &core_ss)
+                                                        .await;
                                             }
                                         });
                                     }
@@ -1019,6 +1121,10 @@ pub fn run() {
                         if let Some(overlay) = app_on_main_close.get_webview_window("overlay") {
                             let _ = overlay.close();
                         }
+                        if let Some(second) = app_on_main_close.get_webview_window("second-screen")
+                        {
+                            let _ = second.close();
+                        }
                     }
                 });
             }
@@ -1028,10 +1134,13 @@ pub fn run() {
             get_runtime_status,
             get_snapshot,
             get_ledger,
+            get_ai_status,
             set_clipboard_watcher,
             set_capture_mode,
             open_overlay_window,
             close_overlay_window,
+            open_second_screen_window,
+            close_second_screen_window,
             scan_screen_now,
             sync_client_log_now,
             copy_text_to_clipboard,
@@ -1059,53 +1168,62 @@ mod tests {
         // Init events holding LB+RB+Y must NOT fire a chord
         assert_eq!(
             dev0.process_event(&js_button_event(4, true, true)),
-            (false, false)
+            (false, false, false)
         );
         assert_eq!(
             dev0.process_event(&js_button_event(5, true, true)),
-            (false, false)
+            (false, false, false)
         );
         assert_eq!(
             dev0.process_event(&js_button_event(3, true, true)),
-            (false, false)
+            (false, false, false)
         );
 
         // dev0 holding LB+RB must NOT cause dev1 pressing Y to trigger scan
         assert_eq!(
             dev1.process_event(&js_button_event(3, true, false)),
-            (false, false)
+            (false, false, false)
         );
         assert_eq!(
             dev1.process_event(&js_button_event(3, false, false)),
-            (false, false)
+            (false, false, false)
         );
 
         // dev1 pressing LB + RB + Y triggers scan once on rising edge
         assert_eq!(
             dev1.process_event(&js_button_event(4, true, false)),
-            (false, false)
+            (false, false, false)
         );
         assert_eq!(
             dev1.process_event(&js_button_event(5, true, false)),
-            (false, false)
+            (false, false, false)
         );
         assert_eq!(
             dev1.process_event(&js_button_event(3, true, false)),
-            (true, false)
+            (true, false, false)
         );
         // Unrelated button while chord held must not re-fire
         assert_eq!(
             dev1.process_event(&js_button_event(0, true, false)),
-            (false, false)
+            (false, false, false)
         );
-        // Pressing X while LB+RB held triggers toggle chord once on rising edge
+        // Pressing X while LB+RB held triggers overlay toggle chord once on rising edge
         assert_eq!(
             dev1.process_event(&js_button_event(2, true, false)),
-            (false, true)
+            (false, true, false)
         );
         assert_eq!(
             dev1.process_event(&js_button_event(2, false, false)),
-            (false, false)
+            (false, false, false)
+        );
+        // Pressing B while LB+RB held triggers 2nd-screen toggle chord once on rising edge
+        assert_eq!(
+            dev1.process_event(&js_button_event(1, true, false)),
+            (false, false, true)
+        );
+        assert_eq!(
+            dev1.process_event(&js_button_event(1, false, false)),
+            (false, false, false)
         );
     }
 }

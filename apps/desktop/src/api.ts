@@ -160,6 +160,9 @@ export async function exportBuildPlanner(buildName?: string): Promise<{
 /* ==================== AI Provider & Ledger API ==================== */
 
 export async function fetchAiStatus(): Promise<AiPublicStatus> {
+  if (isTauriRuntime()) {
+    return invoke<AiPublicStatus>('get_ai_status');
+  }
   return apiJson<AiPublicStatus>('/api/ai/status');
 }
 
@@ -246,7 +249,7 @@ export async function evaluateVisionImageBase64(
 
 /* ==================== Overlay HUD & Passive Screen Scan ==================== */
 
-export async function openOverlayWindow(mode: OverlayMode): Promise<void> {
+export async function openOverlayWindow(mode: OverlayMode = 'overlay'): Promise<void> {
   if (isTauriRuntime()) {
     await invoke('open_overlay_window', { mode });
   }
@@ -255,6 +258,18 @@ export async function openOverlayWindow(mode: OverlayMode): Promise<void> {
 export async function closeOverlayWindow(): Promise<void> {
   if (isTauriRuntime()) {
     await invoke('close_overlay_window');
+  }
+}
+
+export async function openSecondScreenWindow(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke('open_second_screen_window');
+  }
+}
+
+export async function closeSecondScreenWindow(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke('close_second_screen_window');
   }
 }
 

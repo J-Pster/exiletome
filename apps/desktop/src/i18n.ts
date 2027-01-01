@@ -1,378 +1,586 @@
-import { GearSlot } from './types';
+import { GearSlot, Language } from './types';
 
-export const SLOT_LABELS: Record<GearSlot, { en: string; pt: string }> = {
-  Weapon1: { en: 'Weapon I', pt: 'Arma I' },
-  Offhand1: { en: 'Offhand I', pt: 'Mão Sec. I' },
-  Weapon2: { en: 'Weapon II', pt: 'Arma II' },
-  Offhand2: { en: 'Offhand II', pt: 'Mão Sec. II' },
-  Helmet: { en: 'Helmet', pt: 'Elmo' },
-  BodyArmour: { en: 'Body Armour', pt: 'Peitoral' },
-  Gloves: { en: 'Gloves', pt: 'Luvas' },
-  Boots: { en: 'Boots', pt: 'Botas' },
-  Amulet: { en: 'Amulet', pt: 'Amuleto' },
-  Ring1: { en: 'Ring 1', pt: 'Anel 1' },
-  Ring2: { en: 'Ring 2', pt: 'Anel 2' },
-  Belt: { en: 'Belt', pt: 'Cinto' },
-  LifeFlask: { en: 'Life Flask', pt: 'Frasco Vida' },
-  ManaFlask: { en: 'Mana Flask', pt: 'Frasco Mana' },
-  Charm: { en: 'Charm', pt: 'Patuá' },
-  Jewel: { en: 'Jewel', pt: 'Joia' },
-  Unknown: { en: 'Other', pt: 'Outro' },
+export const SLOT_LABELS: Record<GearSlot, { en: string; pt: string; shortPt: string; shortEn: string }> = {
+  Weapon1: { en: 'Weapon I', pt: 'Arma I', shortPt: 'Arma I', shortEn: 'Wpn I' },
+  Offhand1: { en: 'Offhand I', pt: 'Mão Sec. I', shortPt: 'Foco I', shortEn: 'Off I' },
+  Weapon2: { en: 'Weapon II', pt: 'Arma II', shortPt: 'Arma II', shortEn: 'Wpn II' },
+  Offhand2: { en: 'Offhand II', pt: 'Mão Sec. II', shortPt: 'Foco II', shortEn: 'Off II' },
+  Helmet: { en: 'Helmet', pt: 'Elmo', shortPt: 'Elmo', shortEn: 'Helm' },
+  BodyArmour: { en: 'Body Armour', pt: 'Peitoral', shortPt: 'Peitoral', shortEn: 'Body' },
+  Gloves: { en: 'Gloves', pt: 'Luvas', shortPt: 'Luvas', shortEn: 'Gloves' },
+  Boots: { en: 'Boots', pt: 'Botas', shortPt: 'Botas', shortEn: 'Boots' },
+  Amulet: { en: 'Amulet', pt: 'Amuleto', shortPt: 'Amuleto', shortEn: 'Amulet' },
+  Ring1: { en: 'Ring L', pt: 'Anel E', shortPt: 'Anel E', shortEn: 'Ring L' },
+  Ring2: { en: 'Ring R', pt: 'Anel D', shortPt: 'Anel D', shortEn: 'Ring R' },
+  Belt: { en: 'Belt', pt: 'Cinto', shortPt: 'Cinto', shortEn: 'Belt' },
+  LifeFlask: { en: 'Life Flask', pt: 'Frasco Vida', shortPt: 'Vida', shortEn: 'Life' },
+  ManaFlask: { en: 'Mana Flask', pt: 'Frasco Mana', shortPt: 'Mana', shortEn: 'Mana' },
+  Charm: { en: 'Charm', pt: 'Patuá', shortPt: 'Patuá', shortEn: 'Charm' },
+  Jewel: { en: 'Jewel', pt: 'Joia', shortPt: 'Joia', shortEn: 'Jewel' },
+  Unknown: { en: 'Item', pt: 'Item', shortPt: 'Item', shortEn: 'Item' },
 };
 
-export const UI_COPY = {
-  en: {
-    nav: {
-      character: 'Character',
-      strategist: 'Strategist',
-      passives: 'Passives',
-      settings: 'Settings',
-      hud: 'Overlay HUD',
-    },
-    status: {
-      live: 'Live',
-      offline: 'Offline',
-      sync: 'Sync',
-      syncing: 'Syncing...',
-      copyJson: 'Copy JSON',
-      exportBuild: 'Export .build',
-      gamepadReady: 'Gamepad',
-    },
-    character: {
-      emptyTitle: 'Waiting for Path of Exile 2',
-      emptyHint: 'Open the game to sync passives and character state automatically.',
-      levelShort: 'Lv.',
-      act: 'Act',
-      passives: 'passives',
-      gear: 'equipped',
-      gems: 'Captured Gems',
-      noGems: 'Hover any Skill, Spirit, or Support Gem in PoE 2 and press Ctrl+C.',
-      triage: 'AI Drop Triage',
-      noTriage: 'Switch to Evaluate mode and Ctrl+C drops (or LB+RB+Y on controller).',
-      activity: 'Recent Activity',
-      weaponSet1: 'Set I',
-      weaponSet2: 'Set II',
-    },
-    gear: {
-      modeEquip: 'Equip',
-      modeEvaluate: 'Evaluate',
-      captureCtrlC: 'Capture (Ctrl+C)',
-      listeningCtrlC: 'Listening (Ctrl+C)',
-      scanScreen: 'Scan Screen',
-      scanning: 'Scanning...',
-      ctrlCActive: 'Ctrl+C Capture On',
-      ctrlCPaused: 'Ctrl+C Capture Off',
-      ctrlCHintEquip: 'Equip mode: hover any gear or gem in PoE 2 and press Ctrl+C to save.',
-      ctrlCHintEvaluate:
-        'Evaluate mode: hover any drop, gem, waystone, or stash item and press Ctrl+C for AI verdict.',
-      pasteManual: 'Paste',
-      pasteIntoSlot: 'Paste into',
-      emptySlot: 'Empty',
-      selectSlotHint: 'Select a slot to inspect mods.',
-      remove: 'Remove',
-      equipDrop: 'Equip',
-      dismiss: 'Dismiss',
-      ilvl: 'iLvl',
-      quality: 'Qual',
-      sockets: 'Sockets',
-      vsEquipped: 'vs.',
-    },
-    passives: {
-      nextRecommended: 'AI Next Recommended Passives',
-      noRoadmap: 'Complete Strategist setup to generate your ordered passive roadmap.',
-      openStrategist: 'Open Strategist',
-      ascendancy: 'Ascendancy',
-      allocated: 'Passive Tree',
-      search: 'Search passives...',
-      quest: 'quest',
-      respecs: 'respecs',
-      empty: 'No passive nodes synced yet.',
-      noMatches: 'No passives match your filter.',
-    },
-    strategist: {
-      setupTitle: 'AI Build Setup',
-      step1: 'Connect AI',
-      step2: 'Scan Character',
-      step3: 'Build Plan',
-      aiSectionTitle: 'Choose your AI Provider',
-      aiSectionHint: 'Use your own subscription via official CLI (like Harpia) or paste an API key.',
-      subGroup: 'Subscription (Official CLI)',
-      apiGroup: 'API Key (Direct HTTPS)',
-      cliInstalled: 'CLI detected',
-      cliMissing: 'CLI not found',
-      signInCli: 'Sign in',
-      apiKeyLabel: 'API Key',
-      apiKeySaved: 'Key saved (leave blank to keep)',
-      apiKeyPlaceholder: 'Paste API key...',
-      modelLabel: 'Model (optional)',
-      modelPlaceholder: 'Default for provider',
-      saveProvider: 'Save Provider',
-      testConnection: 'Test Connection',
-      testing: 'Testing...',
-      nextStep: 'Continue',
-      backStep: 'Back',
-      scanTitle: 'Capture Current Build',
-      scanHint: 'Passives and ascendancy sync automatically from Client.txt. Hover each equipped item and gem in PoE 2 and press Ctrl+C.',
-      clientDetected: 'Passives & level synced',
-      checklistTitle: 'Equipped Slots Checklist',
-      gemsCapturedLabel: 'Gems captured',
-      startConsultation: 'Analyze & Plan Build',
-      analyzing: 'AI Strategist thinking...',
-      chatTitle: 'AI Build Strategist',
-      chatPlaceholder: 'Ask about upgrades, crafts, passive choices, or gems...',
-      send: 'Send',
-      quickUpgrade: 'Best next upgrade?',
-      quickPassives: 'Next 5 passives?',
-      quickGems: 'Review my gems',
-      choosePathBtn: 'Choose this path',
-      ledgerTitle: 'Persistent Build Ledger',
-      ledgerEmpty: 'No build plan locked yet. Start the Strategist to save your long-term memory.',
-      archetypeLabel: 'Archetype',
-      goalLabel: 'Goal',
-      roadmapLabel: 'Passive Roadmap',
-      prioritiesLabel: 'Slot Upgrade Priorities',
-      gemPlanLabel: 'Target Gem Setup',
-      decisionsLabel: 'Saved Decisions',
-      rerunSetup: 'Reconfigure Build',
-      resetLedger: 'Reset Ledger',
-      resetConfirm: 'Clear saved build plan and chat for this character?',
-    },
-    overlay: {
-      title: 'ExileTome HUD',
-      modeOverlay: 'Overlay',
-      modeDock: '2nd Monitor',
-      nextPassiveTitle: 'Next Recommended Passive',
-      noNextPassive: 'Lock a build in Strategist to see passive guidance here.',
-      levelUpBanner: 'New Passive Point!',
-      latestEvalTitle: 'Latest AI Verdict',
-      noEvalYet: 'Press Ctrl+C on any drop (or LB+RB+Y on controller) to evaluate.',
-      evaluatingNow: 'AI analyzing item...',
-      gamepadHint: 'Controller: LB+RB+Y Scan · LB+RB+X HUD',
-    },
-    paste: {
-      title: 'Paste Item, Gem, or Screenshot',
-      placeholder: 'Paste PoE 2 Ctrl+C item/gem text — or press Ctrl+V with a screenshot...',
-      uploadImage: 'Load Screenshot',
-      slotAuto: 'Auto-detect slot',
-      submit: 'Capture',
-      submitEval: 'Evaluate with AI',
-      cancel: 'Cancel',
-      validationEmpty: 'Paste PoE 2 text or load a screenshot image first.',
-    },
-    settings: {
-      title: 'Settings',
-      aiSection: 'AI Strategist',
-      aiRow: 'Active AI Provider',
-      aiConfigure: 'Configure',
-      overlaySection: 'Overlay & Controller',
-      overlayModeRow: 'HUD Mode',
-      overlayModeOverlay: 'Always-on-Top Overlay (1 Monitor / Sunshine)',
-      overlayModeDock: 'Movable Dock Window (2nd Monitor)',
-      openHud: 'Open HUD',
-      closeHud: 'Close HUD',
-      gamepadRow: 'Controller Support',
-      gamepadConnected: 'Controller detected',
-      gamepadDisconnected: 'Waiting for controller',
-      gamepadChordsSub: 'LB+RB+Y: AI Screen Scan · LB+RB+X: Toggle HUD (100% read-only)',
-      accountSection: 'Capture & Export',
-      ctrlCRow: 'Live Ctrl+C Capture',
-      ctrlCSub: 'Equipment, gems, currency, waystones & relics',
-      buildPlannerRow: 'In-Game BuildPlanner',
-      languageSection: 'Language',
-      systemSection: 'System & Safety',
-      tosRow: 'GGG Terms of Service',
-      tosVal: '100% ToS Safe (Read-only)',
-      clientLogRow: 'Client.txt Watcher',
-      buildDirRow: 'BuildPlanner Folder',
-      localApiRow: 'Local API',
-      detected: 'Detected',
-      notFound: 'Not found',
-    },
-    toasts: {
-      synced: 'Synced from Client.txt',
-      copiedJson: 'Character JSON copied',
-      exported: 'Exported .build to PoE 2',
-      providerSaved: 'AI provider saved',
-      serviceUnavailable: 'Local ExileTome service is not ready yet.',
-      evaluating: 'Evaluating with AI...',
-      equippedDrop: 'Equipped into character sheet',
-    },
-  },
+export interface CopyBundle {
+  nav: {
+    character: string;
+    strategist: string;
+    passives: string;
+    overlay: string;
+    secondScreen: string;
+    commands: string;
+    sync: string;
+  };
+  char: {
+    lvl: string;
+    act: string;
+    set1: string;
+    set2: string;
+    emptySlot: string;
+    noChar: string;
+    noCharHint: string;
+    modeEquip: string;
+    modeEval: string;
+    ctrlCOn: string;
+    ctrlCOff: string;
+    scan: string;
+    scanning: string;
+    paste: string;
+    tabTriage: string;
+    tabRoute: string;
+    tabGems: string;
+    inspectBack: string;
+    remove: string;
+    pasteSlot: string;
+    ilvl: string;
+    qual: string;
+    sockets: string;
+    noGems: string;
+    noRoute: string;
+    noTriage: string;
+    equipDrop: string;
+    dismiss: string;
+    showMods: string;
+    hideMods: string;
+    vsEquipped: string;
+    fire: string;
+    cold: string;
+    lightning: string;
+    chaos: string;
+    life: string;
+    es: string;
+  };
+  strat: {
+    aiRequired: string;
+    chooseBuildTitle: string;
+    generate3Paths: string;
+    generatingPaths: string;
+    customBuildTitle: string;
+    customBuildSub: string;
+    openCustomChat: string;
+    backToPaths: string;
+    pickPath: string;
+    lockCustomBuild: string;
+    savingBuild: string;
+    providerSwitch: string;
+    chatPlaceholder: string;
+    send: string;
+    thinking: string;
+    quickUpgrade: string;
+    quickNext5: string;
+    quickGems: string;
+    changeBuild: string;
+    resetLedger: string;
+    confirm: string;
+    cancel: string;
+    tabPassives: string;
+    tabPriorities: string;
+    tabGems: string;
+    tabDecisions: string;
+    showSummary: string;
+    hideSummary: string;
+    urgencyHigh: string;
+    urgencyMed: string;
+    urgencyLow: string;
+    passivesLabel: string;
+    gearLabel: string;
+    gemsLabel: string;
+    emptyPriorities: string;
+    emptyGemPlan: string;
+    emptyDecisions: string;
+  };
+  passives: {
+    search: string;
+    all: string;
+    ascendancy: string;
+    allocated: string;
+    nextUp: string;
+    quest: string;
+    respecs: string;
+    exportBuild: string;
+    empty: string;
+    noMatches: string;
+    openStrategist: string;
+  };
+  overlay: {
+    nextPassive: string;
+    noPassive: string;
+    levelUp: string;
+    evaluating: string;
+    readyHint: string;
+    opacity: string;
+    expandMods: string;
+  };
+  secondScreen: {
+    title: string;
+    gearCol: string;
+    routeGemsCol: string;
+    triageCol: string;
+    nextPassives: string;
+    gemsTitle: string;
+  };
+  settings: {
+    title: string;
+    tabCommands: string;
+    tabAi: string;
+    tabHud: string;
+    keyboardGroup: string;
+    controllerGroup: string;
+    connected: string;
+    disconnected: string;
+    cmdCapture: string;
+    cmdCaptureDesc: string;
+    cmdAdvanced: string;
+    cmdAdvancedDesc: string;
+    cmdScan: string;
+    cmdScanDesc: string;
+    cmdOverlay: string;
+    cmdOverlayDesc: string;
+    cmdSecondScreen: string;
+    cmdSecondScreenDesc: string;
+    cmdClose: string;
+    cmdCloseDesc: string;
+    subGroup: string;
+    apiGroup: string;
+    cliReady: string;
+    cliMissing: string;
+    keySaved: string;
+    apiKeyLabel: string;
+    apiKeySaved: string;
+    modelLabel: string;
+    modelPlaceholder: string;
+    signIn: string;
+    save: string;
+    test: string;
+    testing: string;
+    language: string;
+    opacityLabel: string;
+    openOverlay: string;
+    closeOverlay: string;
+    openSecond: string;
+    closeSecond: string;
+    exportBuild: string;
+    copyJson: string;
+    tosBadge: string;
+    clientLog: string;
+    buildDir: string;
+    localApi: string;
+    detected: string;
+    missing: string;
+  };
+  paste: {
+    title: string;
+    placeholder: string;
+    uploadImage: string;
+    slotAuto: string;
+    submitEquip: string;
+    submitEval: string;
+    emptyErr: string;
+  };
+  toast: {
+    synced: string;
+    copiedJson: string;
+    exported: string;
+    equipped: string;
+    providerSaved: string;
+    ctrlCOn: string;
+    ctrlCOff: string;
+    unavailable: string;
+  };
+}
+
+export const COPY: Record<Language, CopyBundle> = {
   'pt-BR': {
     nav: {
       character: 'Personagem',
       strategist: 'Estrategista',
       passives: 'Passivas',
-      settings: 'Ajustes',
-      hud: 'Overlay HUD',
-    },
-    status: {
-      live: 'Ao vivo',
-      offline: 'Offline',
+      overlay: 'Overlay',
+      secondScreen: '2ª Tela',
+      commands: 'Comandos',
       sync: 'Sincronizar',
-      syncing: 'Sincronizando...',
-      copyJson: 'Copiar JSON',
-      exportBuild: 'Exportar .build',
-      gamepadReady: 'Controle',
     },
-    character: {
-      emptyTitle: 'Aguardando Path of Exile 2',
-      emptyHint: 'Abra o jogo para sincronizar passivas e personagem automaticamente.',
-      levelShort: 'Nv.',
+    char: {
+      lvl: 'Nv.',
       act: 'Ato',
-      passives: 'passivas',
-      gear: 'itens',
-      gems: 'Gemas Capturadas',
-      noGems: 'Passe o mouse em qualquer Gema de Habilidade, Espírito ou Reforço e aperte Ctrl+C.',
-      triage: 'Triagem IA de Drops',
-      noTriage: 'Ative o modo Avaliar e dê Ctrl+C nos drops (ou LB+RB+Y no controle).',
-      activity: 'Atividade Recente',
-      weaponSet1: 'Conj. I',
-      weaponSet2: 'Conj. II',
-    },
-    gear: {
-      modeEquip: 'Equipar',
-      modeEvaluate: 'Avaliar',
-      captureCtrlC: 'Capturar (Ctrl+C)',
-      listeningCtrlC: 'Ouvindo Ctrl+C',
-      scanScreen: 'Escanear Tela',
-      scanning: 'Escaneando...',
-      ctrlCActive: 'Captura Ctrl+C Ligada',
-      ctrlCPaused: 'Captura Ctrl+C Pausada',
-      ctrlCHintEquip: 'Modo Equipar: passe o mouse no equipamento ou gema no PoE 2 e aperte Ctrl+C.',
-      ctrlCHintEvaluate:
-        'Modo Avaliar: dê Ctrl+C em qualquer drop, gema, pedra de guia ou item do baú para veredito da IA.',
-      pasteManual: 'Colar',
-      pasteIntoSlot: 'Colar em',
+      set1: 'Conj. I',
+      set2: 'Conj. II',
       emptySlot: 'Vazio',
-      selectSlotHint: 'Clique em um slot para ver os mods.',
+      noChar: 'Nenhum personagem detectado',
+      noCharHint: 'Entre no PoE 2 ou clique em Sincronizar.',
+      modeEquip: 'Equipar',
+      modeEval: 'Avaliar',
+      ctrlCOn: 'Ctrl+C Ativo',
+      ctrlCOff: 'Ouvir Ctrl+C',
+      scan: 'Scan',
+      scanning: 'Lendo...',
+      paste: 'Colar',
+      tabTriage: 'Triagem',
+      tabRoute: 'Rota',
+      tabGems: 'Gemas',
+      inspectBack: 'Voltar',
       remove: 'Remover',
-      equipDrop: 'Equipar',
-      dismiss: 'Descartar',
-      ilvl: 'NvItem',
-      quality: 'Qual',
+      pasteSlot: 'Colar item',
+      ilvl: 'iLvl',
+      qual: 'Qual.',
       sockets: 'Encaixes',
-      vsEquipped: 'vs.',
+      noGems: 'Dê Ctrl+C em suas gemas no PoE 2.',
+      noRoute: 'Defina sua build no Estrategista.',
+      noTriage: 'Dê Ctrl+C em um drop ou aperte Scan para avaliar.',
+      equipDrop: 'Equipar',
+      dismiss: 'Ignorar',
+      showMods: 'Afixos',
+      hideMods: 'Ocultar',
+      vsEquipped: 'vs',
+      fire: 'Fogo',
+      cold: 'Gelo',
+      lightning: 'Raio',
+      chaos: 'Caos',
+      life: 'Vida',
+      es: 'ES',
     },
-    passives: {
-      nextRecommended: 'Próximas Passivas Recomendadas (IA)',
-      noRoadmap: 'Conclua o setup no Estrategista para gerar sua ordem exata de passivas.',
-      openStrategist: 'Abrir Estrategista',
-      ascendancy: 'Ascensão',
-      allocated: 'Árvore de Passivas',
-      search: 'Buscar passivas...',
-      quest: 'missão',
-      respecs: 'restituições',
-      empty: 'Nenhuma passiva sincronizada ainda.',
-      noMatches: 'Nenhuma passiva encontrada.',
-    },
-    strategist: {
-      setupTitle: 'Setup da Build com IA',
-      step1: 'Conectar IA',
-      step2: 'Ler Personagem',
-      step3: 'Plano da Build',
-      aiSectionTitle: 'Escolha seu Provedor de IA',
-      aiSectionHint: 'Use sua assinatura pelo CLI oficial (igual ao Harpia) ou cole uma chave de API.',
-      subGroup: 'Assinatura (CLI Oficial)',
-      apiGroup: 'Chave de API (HTTPS Direto)',
-      cliInstalled: 'CLI detectado',
-      cliMissing: 'CLI não encontrado',
-      signInCli: 'Fazer Login',
-      apiKeyLabel: 'Chave de API',
-      apiKeySaved: 'Chave salva (deixe vazio para manter)',
-      apiKeyPlaceholder: 'Cole sua chave de API...',
-      modelLabel: 'Modelo (opcional)',
-      modelPlaceholder: 'Padrão do provedor',
-      saveProvider: 'Salvar Provedor',
-      testConnection: 'Testar Conexão',
-      testing: 'Testando...',
-      nextStep: 'Continuar',
-      backStep: 'Voltar',
-      scanTitle: 'Capturar Personagem Atual',
-      scanHint: 'Passivas e ascendência vêm automático do Client.txt. Passe o mouse nos seus itens e gemas no PoE 2 e aperte Ctrl+C.',
-      clientDetected: 'Passivas e nível sincronizados',
-      checklistTitle: 'Checklist de Equipamentos',
-      gemsCapturedLabel: 'Gemas capturadas',
-      startConsultation: 'Analisar e Montar Plano',
-      analyzing: 'Estrategista IA analisando...',
-      chatTitle: 'Estrategista IA da Build',
+    strat: {
+      aiRequired: 'Conecte sua IA',
+      chooseBuildTitle: 'Escolha o Caminho da Build',
+      generate3Paths: 'Gerar 3 Caminhos',
+      generatingPaths: 'Analisando...',
+      customBuildTitle: 'Personalizar com IA',
+      customBuildSub: 'Converse com a IA para montar sua própria build.',
+      openCustomChat: 'Personalizar',
+      backToPaths: 'Ver 3 Caminhos',
+      pickPath: 'Escolher e Salvar',
+      lockCustomBuild: 'Salvar Build',
+      savingBuild: 'Salvando...',
+      providerSwitch: 'Provedor IA',
       chatPlaceholder: 'Pergunte sobre upgrades, crafts, passivas ou gemas...',
       send: 'Enviar',
-      quickUpgrade: 'Qual próximo upgrade?',
-      quickPassives: 'Próximas 5 passivas?',
-      quickGems: 'Revisar minhas gemas',
-      choosePathBtn: 'Escolher este caminho',
-      ledgerTitle: 'Ledger Persistente da Build',
-      ledgerEmpty: 'Nenhum plano salvo ainda. Inicie o Estrategista para gravar a memória da sua build.',
-      archetypeLabel: 'Arquétipo',
-      goalLabel: 'Objetivo',
-      roadmapLabel: 'Ordem de Passivas',
-      prioritiesLabel: 'Prioridades por Slot',
-      gemPlanLabel: 'Gemas & Suportes Alvo',
-      decisionsLabel: 'Decisões Salvas',
-      rerunSetup: 'Reconfigurar Build',
-      resetLedger: 'Limpar Ledger',
-      resetConfirm: 'Limpar plano salvo e conversa deste personagem?',
+      thinking: 'Pensando...',
+      quickUpgrade: 'Próximo upgrade?',
+      quickNext5: 'Próximas 5 passivas?',
+      quickGems: 'Revisar gemas',
+      changeBuild: 'Trocar Build',
+      resetLedger: 'Limpar',
+      confirm: 'Confirmar',
+      cancel: 'Cancelar',
+      tabPassives: 'Passivas',
+      tabPriorities: 'Prioridades',
+      tabGems: 'Gemas',
+      tabDecisions: 'Notas',
+      showSummary: 'Resumo',
+      hideSummary: 'Ocultar',
+      urgencyHigh: 'Alta',
+      urgencyMed: 'Média',
+      urgencyLow: 'Baixa',
+      passivesLabel: 'passivas',
+      gearLabel: 'itens',
+      gemsLabel: 'gemas',
+      emptyPriorities: 'Nenhuma prioridade definida.',
+      emptyGemPlan: 'Nenhum plano de gemas salvo.',
+      emptyDecisions: 'Nenhuma decisão registrada.',
+    },
+    passives: {
+      search: 'Filtrar passivas...',
+      all: 'Todas',
+      ascendancy: 'Ascensão',
+      allocated: 'Alocadas',
+      nextUp: 'Próximas na Rota',
+      quest: 'missão',
+      respecs: 'reembolsos',
+      exportBuild: 'Exportar .build',
+      empty: 'Nenhuma passiva detectada no Client.txt.',
+      noMatches: 'Nenhuma passiva encontrada.',
+      openStrategist: 'Abrir Estrategista',
     },
     overlay: {
-      title: 'ExileTome HUD',
-      modeOverlay: 'Overlay',
-      modeDock: '2º Monitor',
-      nextPassiveTitle: 'Próxima Passiva Recomendada',
-      noNextPassive: 'Firme uma build no Estrategista para ver a próxima passiva aqui.',
-      levelUpBanner: 'Novo Ponto de Passiva!',
-      latestEvalTitle: 'Último Veredito da IA',
-      noEvalYet: 'Aperte Ctrl+C num drop (ou LB+RB+Y no controle) para avaliar.',
-      evaluatingNow: 'IA analisando item...',
-      gamepadHint: 'Controle: LB+RB+Y Escanear · LB+RB+X HUD',
+      nextPassive: 'Próxima Passiva',
+      noPassive: 'Sem rota definida',
+      levelUp: 'Subiu de Nível!',
+      evaluating: 'Avaliando...',
+      readyHint: 'Ctrl+C ou LB+RB+Y',
+      opacity: 'Transparência',
+      expandMods: 'Afixos',
+    },
+    secondScreen: {
+      title: 'ExileTome · 2ª Tela',
+      gearCol: 'Equipamento',
+      routeGemsCol: 'Rota & Gemas',
+      triageCol: 'Triagem IA',
+      nextPassives: 'Próximas Passivas',
+      gemsTitle: 'Gemas',
+    },
+    settings: {
+      title: 'Comandos & Ajustes',
+      tabCommands: 'Comandos',
+      tabAi: 'Provedor IA',
+      tabHud: 'HUD & Sistema',
+      keyboardGroup: 'Teclado (No PoE 2)',
+      controllerGroup: 'Controle (Somente Leitura)',
+      connected: 'Conectado',
+      disconnected: 'Sem controle',
+      cmdCapture: 'Copiar / Avaliar Item ou Gema',
+      cmdCaptureDesc: 'No jogo com cursor sobre item ou gema',
+      cmdAdvanced: 'Detalhes Completos (Tiers)',
+      cmdAdvancedDesc: 'Copia afixos com tiers e ranges',
+      cmdScan: 'Scan de Tela com IA (Vision)',
+      cmdScanDesc: 'Lê tooltip na tela sem teclado',
+      cmdOverlay: 'Overlay Translúcido',
+      cmdOverlayDesc: 'Mostra/oculta HUD sobre o jogo',
+      cmdSecondScreen: 'Abrir / Fechar 2ª Tela',
+      cmdSecondScreenDesc: 'Painel completo no monitor secundário',
+      cmdClose: 'Fechar Lente / Modal',
+      cmdCloseDesc: 'Retorna instantaneamente ao jogo',
+      subGroup: 'Assinatura (CLI Oficial)',
+      apiGroup: 'Chave de API',
+      cliReady: 'Instalado',
+      cliMissing: 'Não encontrado',
+      keySaved: 'Salva',
+      apiKeyLabel: 'Chave de API',
+      apiKeySaved: 'Chave salva (digite para trocar)',
+      modelLabel: 'Modelo (opcional)',
+      modelPlaceholder: 'Padrão do provedor',
+      signIn: 'Login CLI',
+      save: 'Salvar',
+      test: 'Testar',
+      testing: 'Testando...',
+      language: 'Idioma',
+      opacityLabel: 'Opacidade do Overlay',
+      openOverlay: 'Abrir Overlay',
+      closeOverlay: 'Fechar Overlay',
+      openSecond: 'Abrir 2ª Tela',
+      closeSecond: 'Fechar 2ª Tela',
+      exportBuild: 'Exportar .build',
+      copyJson: 'Copiar JSON',
+      tosBadge: '100% ToS-Safe (Passivo)',
+      clientLog: 'Client.txt',
+      buildDir: 'BuildPlanner',
+      localApi: 'API Local',
+      detected: 'OK',
+      missing: 'Ausente',
     },
     paste: {
       title: 'Colar Item, Gema ou Print',
-      placeholder: 'Cole o Ctrl+C do PoE 2 — ou aperte Ctrl+V com um print do item...',
-      uploadImage: 'Carregar Print',
-      slotAuto: 'Detectar slot',
-      submit: 'Capturar',
+      placeholder: 'Cole o texto do Ctrl+C ou aperte Ctrl+V com um print...',
+      uploadImage: 'Enviar Print',
+      slotAuto: 'Encaixe automático',
+      submitEquip: 'Equipar',
       submitEval: 'Avaliar com IA',
-      cancel: 'Cancelar',
-      validationEmpty: 'Cole o texto do PoE 2 ou carregue uma imagem de print.',
+      emptyErr: 'Cole um item do PoE 2 ou envie um print.',
     },
-    settings: {
-      title: 'Ajustes',
-      aiSection: 'Estrategista IA',
-      aiRow: 'Provedor de IA Ativo',
-      aiConfigure: 'Configurar',
-      overlaySection: 'Overlay e Controle',
-      overlayModeRow: 'Modo do HUD',
-      overlayModeOverlay: 'Overlay Sempre no Topo (1 Monitor / Sunshine)',
-      overlayModeDock: 'Janela Solta Movível (2º Monitor)',
-      openHud: 'Abrir HUD',
-      closeHud: 'Fechar HUD',
-      gamepadRow: 'Suporte a Controle',
-      gamepadConnected: 'Controle detectado',
-      gamepadDisconnected: 'Aguardando controle',
-      gamepadChordsSub: 'LB+RB+Y: Scan IA da Tela · LB+RB+X: Abrir/Fechar HUD (100% passivo)',
-      accountSection: 'Captura e Exportação',
-      ctrlCRow: 'Captura ao vivo (Ctrl+C)',
-      ctrlCSub: 'Equipamentos, gemas, moedas, pedras de guia e relíquias',
-      buildPlannerRow: 'BuildPlanner do Jogo',
-      languageSection: 'Idioma',
-      systemSection: 'Sistema e Segurança',
-      tosRow: 'Termos da GGG',
-      tosVal: '100% Seguro (Somente leitura)',
-      clientLogRow: 'Monitor Client.txt',
-      buildDirRow: 'Pasta BuildPlanner',
-      localApiRow: 'API Local',
-      detected: 'Detectado',
-      notFound: 'Não encontrado',
-    },
-    toasts: {
-      synced: 'Sincronizado do Client.txt',
-      copiedJson: 'JSON do personagem copiado',
-      exported: '.build exportado para o PoE 2',
-      providerSaved: 'Provedor de IA salvo',
-      serviceUnavailable: 'Serviço local do ExileTome ainda não está pronto.',
-      evaluating: 'Avaliando com IA...',
-      equippedDrop: 'Item equipado no personagem',
+    toast: {
+      synced: 'Client.txt sincronizado',
+      copiedJson: 'JSON copiado',
+      exported: 'Arquivo .build exportado',
+      equipped: 'Item equipado no personagem',
+      providerSaved: 'Provedor IA salvo',
+      ctrlCOn: 'Captura Ctrl+C ativada',
+      ctrlCOff: 'Captura Ctrl+C pausada',
+      unavailable: 'Serviço local indisponível',
     },
   },
-} as const;
+  en: {
+    nav: {
+      character: 'Character',
+      strategist: 'Strategist',
+      passives: 'Passives',
+      overlay: 'Overlay',
+      secondScreen: '2nd Screen',
+      commands: 'Commands',
+      sync: 'Sync',
+    },
+    char: {
+      lvl: 'Lv.',
+      act: 'Act',
+      set1: 'Set I',
+      set2: 'Set II',
+      emptySlot: 'Empty',
+      noChar: 'No character detected',
+      noCharHint: 'Log into PoE 2 or click Sync.',
+      modeEquip: 'Equip',
+      modeEval: 'Evaluate',
+      ctrlCOn: 'Ctrl+C Live',
+      ctrlCOff: 'Watch Ctrl+C',
+      scan: 'Scan',
+      scanning: 'Scanning...',
+      paste: 'Paste',
+      tabTriage: 'Triage',
+      tabRoute: 'Route',
+      tabGems: 'Gems',
+      inspectBack: 'Back',
+      remove: 'Remove',
+      pasteSlot: 'Paste item',
+      ilvl: 'iLvl',
+      qual: 'Qual',
+      sockets: 'Sockets',
+      noGems: 'Press Ctrl+C on gems in PoE 2.',
+      noRoute: 'Set your build in Strategist.',
+      noTriage: 'Press Ctrl+C on a drop or Scan to evaluate.',
+      equipDrop: 'Equip',
+      dismiss: 'Dismiss',
+      showMods: 'Affixes',
+      hideMods: 'Hide',
+      vsEquipped: 'vs',
+      fire: 'Fire',
+      cold: 'Cold',
+      lightning: 'Light.',
+      chaos: 'Chaos',
+      life: 'Life',
+      es: 'ES',
+    },
+    strat: {
+      aiRequired: 'Connect AI Provider',
+      chooseBuildTitle: 'Choose Your Build Path',
+      generate3Paths: 'Generate 3 Paths',
+      generatingPaths: 'Analyzing...',
+      customBuildTitle: 'Custom with AI',
+      customBuildSub: 'Chat with AI to design a custom build.',
+      openCustomChat: 'Customize',
+      backToPaths: '3 Build Paths',
+      pickPath: 'Choose & Save',
+      lockCustomBuild: 'Save Build',
+      savingBuild: 'Saving...',
+      providerSwitch: 'AI Provider',
+      chatPlaceholder: 'Ask about upgrades, crafts, passives, or gems...',
+      send: 'Send',
+      thinking: 'Thinking...',
+      quickUpgrade: 'Next upgrade?',
+      quickNext5: 'Next 5 passives?',
+      quickGems: 'Review gems',
+      changeBuild: 'Change Build',
+      resetLedger: 'Reset',
+      confirm: 'Confirm',
+      cancel: 'Cancel',
+      tabPassives: 'Passives',
+      tabPriorities: 'Priorities',
+      tabGems: 'Gems',
+      tabDecisions: 'Notes',
+      showSummary: 'Summary',
+      hideSummary: 'Hide',
+      urgencyHigh: 'High',
+      urgencyMed: 'Med',
+      urgencyLow: 'Low',
+      passivesLabel: 'passives',
+      gearLabel: 'items',
+      gemsLabel: 'gems',
+      emptyPriorities: 'No slot priorities yet.',
+      emptyGemPlan: 'No target gem plan yet.',
+      emptyDecisions: 'No logged decisions.',
+    },
+    passives: {
+      search: 'Filter passives...',
+      all: 'All',
+      ascendancy: 'Ascendancy',
+      allocated: 'Allocated',
+      nextUp: 'Next on Route',
+      quest: 'quest',
+      respecs: 'respecs',
+      exportBuild: 'Export .build',
+      empty: 'No passives detected in Client.txt.',
+      noMatches: 'No matching passives.',
+      openStrategist: 'Open Strategist',
+    },
+    overlay: {
+      nextPassive: 'Next Passive',
+      noPassive: 'No route set',
+      levelUp: 'Level Up!',
+      evaluating: 'Evaluating...',
+      readyHint: 'Ctrl+C or LB+RB+Y',
+      opacity: 'Opacity',
+      expandMods: 'Mods',
+    },
+    secondScreen: {
+      title: 'ExileTome · 2nd Screen',
+      gearCol: 'Equipment',
+      routeGemsCol: 'Route & Gems',
+      triageCol: 'AI Triage',
+      nextPassives: 'Next Passives',
+      gemsTitle: 'Gems',
+    },
+    settings: {
+      title: 'Commands & Settings',
+      tabCommands: 'Commands',
+      tabAi: 'AI Provider',
+      tabHud: 'HUD & System',
+      keyboardGroup: 'Keyboard (In PoE 2)',
+      controllerGroup: 'Controller (Read-Only)',
+      connected: 'Connected',
+      disconnected: 'Not detected',
+      cmdCapture: 'Copy / Evaluate Item or Gem',
+      cmdCaptureDesc: 'Hover item or gem in game',
+      cmdAdvanced: 'Full Tooltip (Tiers)',
+      cmdAdvancedDesc: 'Copies tier & roll ranges',
+      cmdScan: 'AI Vision Screen Scan',
+      cmdScanDesc: 'Reads hovered tooltip without keyboard',
+      cmdOverlay: 'Semi-Transparent Overlay',
+      cmdOverlayDesc: 'Toggles HUD over the game',
+      cmdSecondScreen: 'Toggle 2nd-Screen Monitor',
+      cmdSecondScreenDesc: 'Full companion cockpit on 2nd display',
+      cmdClose: 'Close Lens / Modal',
+      cmdCloseDesc: 'Instantly dismiss inspection view',
+      subGroup: 'Subscription (Official CLI)',
+      apiGroup: 'API Key',
+      cliReady: 'Installed',
+      cliMissing: 'Not found',
+      keySaved: 'Saved',
+      apiKeyLabel: 'API Key',
+      apiKeySaved: 'Key saved (enter to replace)',
+      modelLabel: 'Model (optional)',
+      modelPlaceholder: 'Provider default',
+      signIn: 'CLI Sign In',
+      save: 'Save',
+      test: 'Test',
+      testing: 'Testing...',
+      language: 'Language',
+      opacityLabel: 'Overlay Opacity',
+      openOverlay: 'Open Overlay',
+      closeOverlay: 'Close Overlay',
+      openSecond: 'Open 2nd Screen',
+      closeSecond: 'Close 2nd Screen',
+      exportBuild: 'Export .build',
+      copyJson: 'Copy JSON',
+      tosBadge: '100% ToS-Safe (Read-Only)',
+      clientLog: 'Client.txt',
+      buildDir: 'BuildPlanner',
+      localApi: 'Local API',
+      detected: 'OK',
+      missing: 'Missing',
+    },
+    paste: {
+      title: 'Paste Item, Gem, or Screenshot',
+      placeholder: 'Paste Ctrl+C text or press Ctrl+V with a screenshot...',
+      uploadImage: 'Upload Image',
+      slotAuto: 'Auto-detect slot',
+      submitEquip: 'Equip',
+      submitEval: 'Evaluate with AI',
+      emptyErr: 'Paste a PoE 2 item or upload a screenshot.',
+    },
+    toast: {
+      synced: 'Client.txt synced',
+      copiedJson: 'Snapshot JSON copied',
+      exported: '.build file exported',
+      equipped: 'Item equipped on character',
+      providerSaved: 'AI provider saved',
+      ctrlCOn: 'Ctrl+C watcher enabled',
+      ctrlCOff: 'Ctrl+C watcher paused',
+      unavailable: 'Local API unavailable',
+    },
+  },
+};

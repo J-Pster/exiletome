@@ -1,17 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import {
-  Camera,
-  Check,
-  ClipboardCopy,
-  Gamepad2,
-  GitBranch,
-  Layers,
-  Monitor,
-  Radio,
-  Scale,
-  TrendingUp,
-  X,
-} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Camera, Check, Eye, Plus, X } from 'lucide-react';
 import {
   closeOverlayWindow,
   deleteTriageDrop,
@@ -19,134 +7,133 @@ import {
   fetchLedger,
   fetchSnapshot,
   fetchStatus,
-  openOverlayWindow,
   scanScreenNow,
-  setCaptureMode,
-  setClipboardWatcher,
   subscribeLiveEvents,
-  updateAiConfig,
 } from '../api';
-import { UI_COPY } from '../i18n';
+import { COPY } from '../i18n';
 import {
-  CaptureMode,
   CharacterLedger,
   DropVerdict,
   EvaluatedDrop,
   Language,
   LevelUpAlertPayload,
   LiveCharacterSnapshot,
-  OverlayMode,
   RuntimeStatus,
 } from '../types';
-import { BrandMark } from './BrandMark';
+import {
+  LANG_STORAGE_KEY,
+  OVERLAY_OPACITY_KEY,
+  computeGearVitals,
+  readOverlayOpacity,
+  readStoredLang,
+  writeOverlayOpacity,
+} from '../utils/stats';
+import { BrandCrest, ElementIcon, PassiveNodeIcon, VerdictIcon } from './RpgIcons';
 
-function verdictClass(verdict: DropVerdict): string {
-  switch (verdict) {
+function verdictTone(v: DropVerdict): string {
+  switch (v) {
     case 'UPGRADE':
-      return 'verdict-upgrade';
+      return 'v-upgrade';
     case 'CRAFT':
-      return 'verdict-craft';
+      return 'v-craft';
     case 'KEEP':
-      return 'verdict-keep';
+      return 'v-keep';
     case 'SELL':
-      return 'verdict-sell';
+      return 'v-sell';
   }
 }
 
-const LANG_STORAGE_KEY = 'exiletome.lang';
-
-function readStoredLang(): Language {
-  try {
-    const stored = window.localStorage.getItem(LANG_STORAGE_KEY);
-    if (stored === 'en' || stored === 'pt-BR') return stored;
-  } catch {
-    // ignore
-  }
-  return 'pt-BR';
-}
-
+/**
+ * 1st-Monitor Semi-Transparent In-Game Overlay (`?view=overlay`).
+ * Built for ~10% mid-combat attention: chrome-free translucent obsidian glass plate
+ * with brass L-brackets, zero tabs/clutter, instant next-passive glance + ephemeral verdict toast.
+ */
 export function OverlayHud() {
-  const [lang, setLangState] = useState<Language>(readStoredLang);
-  const toggleLang = () => {
-    setLangState((prev) => {
-      const next: Language = prev === 'pt-BR' ? 'en' : 'pt-BR';
-      try {
-        window.localStorage.setItem(LANG_STORAGE_KEY, next);
-      } catch {
-        // ignore
-      }
-      void updateAiConfig({ response_language: next }).catch(() => {
-        // ignore transient backend unavailability
-      });
-      return next;
-    });
-  };
+  const [lang, setLang] = useState<Language>(readStoredLang);
+  const [opacity, setOpacity] = useState<number>(readOverlayOpacity);
+  const [showOpacitySlider, setShowOpacitySlider] = useState(false);
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
   const [snapshot, setSnapshot] = useState<LiveCharacterSnapshot | null>(null);
   const [ledger, setLedger] = useState<CharacterLedger | null>(null);
   const [evaluatingName, setEvaluatingName] = useState<string | null>(null);
   const [levelAlert, setLevelAlert] = useState<LevelUpAlertPayload | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [modsOpen, setModsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const statusEventSeqRef = useRef(0);
-  const snapshotEventSeqRef = useRef(0);
-  const ledgerEventSeqRef = useRef(0);
-  const levelAlertTimerRef = useRef<number | null>(null);
+  const levelTimerRef = useRef<number | null>(null);
+  const statusSeqRef = useRef(0);
+  const snapSeqRef = useRef(0);
+  const ledgerSeqRef = useRef(0);
+  const t = COPY[lang];
 
-  const t = UI_COPY[lang];
+  // Mark root transparent so RGBA native Tauri window lets PoE 2 shine through
+  useEffect(() => {
+    document.documentElement.classList.add('is-transparent-overlay');
+    document.body.classList.add('is-transparent-overlay');
+    return () => {
+      document.documentElement.classList.remove('is-transparent-overlay');
+      document.body.classList.remove('is-transparent-overlay');
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-    const statusSeqAtStart = statusEventSeqRef.current;
-    const snapshotSeqAtStart = snapshotEventSeqRef.current;
-    const ledgerSeqAtStart = ledgerEventSeqRef.current;
+    const sSeq = statusSeqRef.current;
+    const snSeq = snapSeqRef.current;
+    const lSeq = ledgerSeqRef.current;
 
-    Promise.all([fetchStatus(), fetchSnapshot(), fetchLedger()])
-      .then(([st, snap, led]) => {
-        if (cancelled) return;
-        if (statusEventSeqRef.current === statusSeqAtStart) setStatus(st);
-        if (snapshotEventSeqRef.current === snapshotSeqAtStart) setSnapshot(snap);
-        if (ledgerEventSeqRef.current === ledgerSeqAtStart) setLedger(led);
+    void fetchStatus()
+      .then((st) => {
+        if (!cancelled && statusSeqRef.current === sSeq) setStatus(st);
       })
-      .catch((err) => {
-        if (!cancelled) {
-          setErrorMsg(err instanceof Error ? err.message : String(err));
-        }
-      });
+      .catch(() => {});
+    void fetchSnapshot()
+      .then((snap) => {
+        if (!cancelled && snapSeqRef.current === snSeq) setSnapshot(snap);
+      })
+      .catch(() => {});
+    void fetchLedger()
+      .then((led) => {
+        if (!cancelled && ledgerSeqRef.current === lSeq) setLedger(led);
+      })
+      .catch(() => {});
 
     const unsub = subscribeLiveEvents({
       onSnapshot: (snap) => {
-        snapshotEventSeqRef.current += 1;
+        if (cancelled) return;
+        snapSeqRef.current += 1;
         setSnapshot(snap);
       },
       onStatus: (st) => {
-        statusEventSeqRef.current += 1;
+        if (cancelled) return;
+        statusSeqRef.current += 1;
         setStatus(st);
       },
       onLedger: (led) => {
-        ledgerEventSeqRef.current += 1;
+        if (cancelled) return;
+        ledgerSeqRef.current += 1;
         setLedger(led);
       },
       onEvaluatingDrop: (info) => {
+        if (cancelled) return;
         setErrorMsg(null);
         setEvaluatingName(info.name);
       },
       onDropEvaluated: () => {
+        if (cancelled) return;
         setEvaluatingName(null);
         setErrorMsg(null);
+        setModsOpen(false);
       },
       onLevelUpAlert: (alert) => {
+        if (cancelled) return;
         setLevelAlert(alert);
-        if (levelAlertTimerRef.current !== null) {
-          window.clearTimeout(levelAlertTimerRef.current);
-        }
-        levelAlertTimerRef.current = window.setTimeout(() => {
-          levelAlertTimerRef.current = null;
-          setLevelAlert(null);
-        }, 15000);
+        if (levelTimerRef.current) window.clearTimeout(levelTimerRef.current);
+        levelTimerRef.current = window.setTimeout(() => setLevelAlert(null), 14000);
       },
       onAiError: (info) => {
+        if (cancelled) return;
         setEvaluatingName(null);
         setErrorMsg(info.error);
       },
@@ -154,73 +141,40 @@ export function OverlayHud() {
 
     const onStorage = (e: StorageEvent) => {
       if (e.key === LANG_STORAGE_KEY && (e.newValue === 'en' || e.newValue === 'pt-BR')) {
-        setLangState(e.newValue);
+        setLang(e.newValue);
+      }
+      if (e.key === OVERLAY_OPACITY_KEY && e.newValue) {
+        const n = Number(e.newValue);
+        if (Number.isFinite(n) && n >= 0.4 && n <= 0.96) setOpacity(n);
       }
     };
     window.addEventListener('storage', onStorage);
 
     return () => {
       cancelled = true;
-      if (levelAlertTimerRef.current !== null) {
-        window.clearTimeout(levelAlertTimerRef.current);
-        levelAlertTimerRef.current = null;
-      }
+      if (levelTimerRef.current) window.clearTimeout(levelTimerRef.current);
       window.removeEventListener('storage', onStorage);
       unsub();
     };
   }, []);
 
-  const overlayMode: OverlayMode = status?.overlay_mode === 'dock' ? 'dock' : 'overlay';
-  const captureMode: CaptureMode = status?.capture_mode ?? 'evaluate';
-  const ctrlCActive = Boolean(status?.clipboard_watcher_enabled);
+  const vitals = useMemo(
+    () => computeGearVitals(snapshot?.equipped_items ?? {}),
+    [snapshot?.equipped_items],
+  );
   const nextPassive = ledger?.passive_roadmap.find((p) => !p.completed) ?? null;
   const latestDrop: EvaluatedDrop | null = ledger?.triage_items[0] ?? null;
+  const ctrlCOn = Boolean(status?.clipboard_watcher_enabled);
 
-  const handleToggleMode = async (nextMode: OverlayMode) => {
-    try {
-      setErrorMsg(null);
-      await openOverlayWindow(nextMode);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleToggleCapture = async () => {
-    if (!status) return;
-    try {
-      setErrorMsg(null);
-      const next = await setClipboardWatcher(!status.clipboard_watcher_enabled);
-      statusEventSeqRef.current += 1;
-      setStatus((prev) => (prev ? { ...prev, clipboard_watcher_enabled: next } : prev));
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleModeSwitch = async (mode: CaptureMode) => {
-    try {
-      setErrorMsg(null);
-      const next = await setCaptureMode(mode);
-      statusEventSeqRef.current += 1;
-      setStatus((prev) => (prev ? { ...prev, capture_mode: next } : prev));
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleCloseOverlay = async () => {
-    try {
-      setErrorMsg(null);
-      await closeOverlayWindow();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
+  const handleOpacityChange = (val: number) => {
+    setOpacity(val);
+    writeOverlayOpacity(val);
   };
 
   const handleScan = async () => {
     setBusy(true);
     setErrorMsg(null);
-    setEvaluatingName('Screen Scan');
+    setEvaluatingName('Scan');
     try {
       await scanScreenNow();
     } catch (err) {
@@ -233,15 +187,17 @@ export function OverlayHud() {
 
   const handleEquip = async (id: string) => {
     setBusy(true);
-    const snapSeqBefore = ++snapshotEventSeqRef.current;
-    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    setErrorMsg(null);
+    const snSeq = snapSeqRef.current;
+    const lSeq = ledgerSeqRef.current;
     try {
-      setErrorMsg(null);
       const res = await equipTriageDrop(id);
-      if (snapshotEventSeqRef.current === snapSeqBefore) {
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
         setSnapshot(res.snapshot);
       }
-      if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
         setLedger(res.ledger);
       }
     } catch (err) {
@@ -253,11 +209,12 @@ export function OverlayHud() {
 
   const handleDismiss = async (id: string) => {
     setBusy(true);
-    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    setErrorMsg(null);
+    const lSeq = ledgerSeqRef.current;
     try {
-      setErrorMsg(null);
       const next = await deleteTriageDrop(id);
-      if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
         setLedger(next);
       }
     } catch (err) {
@@ -268,214 +225,203 @@ export function OverlayHud() {
   };
 
   return (
-    <div className="hud-root">
-      {/* Draggable compact titlebar */}
-      <header className="hud-header" data-tauri-drag-region>
-        <div className="hud-brand" data-tauri-drag-region>
-          <BrandMark size={18} />
-          <span className="hud-char-name">
-            {snapshot?.character.character_name ?? t.overlay.title}
-          </span>
-          {snapshot?.character.level != null && (
-            <span className="hud-level">
-              {t.character.levelShort} {snapshot.character.level}
-            </span>
-          )}
-        </div>
+    <div
+      className="ov-root"
+      style={{ '--hud-alpha': opacity } as React.CSSProperties}
+    >
+      <div className="ov-plate">
+        <span className="altar-corner tl" aria-hidden="true" />
+        <span className="altar-corner tr" aria-hidden="true" />
+        <span className="altar-corner bl" aria-hidden="true" />
+        <span className="altar-corner br" aria-hidden="true" />
 
-        <div className="hud-controls">
-          <button
-            type="button"
-            className={`hud-mode-btn ${overlayMode === 'overlay' ? 'active' : ''}`}
-            title={t.overlay.modeOverlay}
-            onClick={() => void handleToggleMode('overlay')}
-          >
-            <Layers size={12} strokeWidth={1.75} aria-hidden="true" />
-            <span>{t.overlay.modeOverlay}</span>
-          </button>
-          <button
-            type="button"
-            className={`hud-mode-btn ${overlayMode === 'dock' ? 'active' : ''}`}
-            title={t.overlay.modeDock}
-            onClick={() => void handleToggleMode('dock')}
-          >
-            <Monitor size={12} strokeWidth={1.75} aria-hidden="true" />
-            <span>{t.overlay.modeDock}</span>
-          </button>
-          <button
-            type="button"
-            className="hud-mode-btn"
-            onClick={toggleLang}
-          >
-            {lang === 'pt-BR' ? 'PT' : 'EN'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon"
-            style={{ width: 26, height: 26 }}
-            aria-label="Close HUD"
-            onClick={() => void handleCloseOverlay()}
-          >
-            <X size={14} strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </div>
-      </header>
+        {/* Slim Draggable Crest */}
+        <header className="ov-head" data-tauri-drag-region>
+          <div className="ov-brand">
+            <BrandCrest size={16} />
+            <span className="ov-char">{snapshot?.character.character_name ?? 'ExileTome'}</span>
+            {snapshot?.character.level != null && (
+              <span className="ov-lvl">{snapshot.character.level}</span>
+            )}
+          </div>
 
-      <main className="hud-body">
-        {/* Level-up Alert Banner */}
-        {levelAlert && (
-          <div className="hud-level-banner" role="status">
-            <TrendingUp size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>
-              {t.overlay.levelUpBanner}{' '}
-              {lang === 'pt-BR'
-                ? levelAlert.next_passive_pt || levelAlert.next_passive_en || ''
-                : levelAlert.next_passive_en || levelAlert.next_passive_pt || ''}
+          <div className="ov-res-mini">
+            <span className="ov-res is-fire">
+              <ElementIcon element="fire" size={11} />
+              {vitals.fireRes}
             </span>
+            <span className="ov-res is-cold">
+              <ElementIcon element="cold" size={11} />
+              {vitals.coldRes}
+            </span>
+            <span className="ov-res is-lightning">
+              <ElementIcon element="lightning" size={11} />
+              {vitals.lightningRes}
+            </span>
+            <span className="ov-res is-chaos">
+              <ElementIcon element="chaos" size={11} />
+              {vitals.chaosRes}
+            </span>
+          </div>
+
+          <div className="ov-head-btns">
+            <button
+              type="button"
+              className={`ov-icon-btn ${showOpacitySlider ? 'is-active' : ''}`}
+              title={t.overlay.opacity}
+              aria-label={t.overlay.opacity}
+              onClick={() => setShowOpacitySlider((v) => !v)}
+            >
+              <Eye size={12} strokeWidth={2} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="ov-icon-btn"
+              aria-label="Close Overlay"
+              onClick={() =>
+                void closeOverlayWindow().catch((err) =>
+                  setErrorMsg(err instanceof Error ? err.message : String(err)),
+                )
+              }
+            >
+              <X size={13} strokeWidth={2} aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        {/* Optional Micro Opacity Slider */}
+        {showOpacitySlider && (
+          <div className="ov-opacity-bar">
+            <span className="ov-opacity-lbl">{Math.round(opacity * 100)}%</span>
+            <input
+              type="range"
+              min="0.45"
+              max="0.95"
+              step="0.05"
+              value={opacity}
+              onChange={(e) => handleOpacityChange(Number(e.target.value))}
+              aria-label={t.overlay.opacity}
+              className="rpg-range"
+            />
           </div>
         )}
 
-        {/* Next Recommended Passive Card */}
-        <section className="hud-card" aria-label={t.overlay.nextPassiveTitle}>
-          <div className="hud-card-label">
-            <GitBranch size={13} strokeWidth={1.75} aria-hidden="true" />
-            <span>{t.overlay.nextPassiveTitle}</span>
-          </div>
-          {nextPassive ? (
-            <>
-              <div className="hud-passive-name">
-                {lang === 'pt-BR'
+        {/* Next Passive Micro-Strip (Gold Alert on Level-Up) */}
+        <div className={`ov-passive-strip ${levelAlert ? 'is-levelup' : ''}`}>
+          <PassiveNodeIcon
+            isAscendancy={nextPassive?.kind === 'ascendancy'}
+            completed={false}
+          />
+          <div className="ov-passive-text">
+            <span className="ov-passive-kicker">
+              {levelAlert ? t.overlay.levelUp : t.overlay.nextPassive}
+            </span>
+            <span className="ov-passive-name">
+              {nextPassive
+                ? lang === 'pt-BR'
                   ? nextPassive.name_pt || nextPassive.name_en
-                  : nextPassive.name_en || nextPassive.name_pt}
-                {nextPassive.kind === 'ascendancy' && (
-                  <span className="chip accent" style={{ marginLeft: 6 }}>
-                    ASC
-                  </span>
-                )}
-              </div>
-              {nextPassive.name_pt &&
-                nextPassive.name_en &&
-                nextPassive.name_pt !== nextPassive.name_en && (
-                  <div className="roadmap-sub">
-                    {lang === 'pt-BR' ? nextPassive.name_en : nextPassive.name_pt}
-                  </div>
-                )}
-              <div className="hud-muted">{nextPassive.reason}</div>
-            </>
-          ) : (
-            <div className="hud-muted">{t.overlay.noNextPassive}</div>
-          )}
-        </section>
-
-        {/* Live Capture Controls */}
-        <div className="hud-actions-row">
-          <div className="lang-toggle" role="group" aria-label="Capture mode">
-            <button
-              type="button"
-              className={captureMode === 'evaluate' ? 'active' : ''}
-              onClick={() => void handleModeSwitch('evaluate')}
-            >
-              {t.gear.modeEvaluate}
-            </button>
-            <button
-              type="button"
-              className={captureMode === 'equip' ? 'active' : ''}
-              onClick={() => void handleModeSwitch('equip')}
-            >
-              {t.gear.modeEquip}
-            </button>
+                  : nextPassive.name_en || nextPassive.name_pt
+                : t.overlay.noPassive}
+            </span>
           </div>
+          {nextPassive?.kind === 'ascendancy' && <span className="rpg-chip chip-gold">ASC</span>}
+        </div>
 
-          <button
-            type="button"
-            className={`btn btn-sm ${ctrlCActive ? 'btn-ok' : 'btn-primary'}`}
-            onClick={() => void handleToggleCapture()}
-          >
-            {ctrlCActive ? (
-              <Radio size={13} strokeWidth={1.75} aria-hidden="true" />
-            ) : (
-              <ClipboardCopy size={13} strokeWidth={1.75} aria-hidden="true" />
+        {/* Ephemeral AI Verdict Plate (Direct-to-the-Point) */}
+        {evaluatingName ? (
+          <div className="ov-status-line">{t.overlay.evaluating}</div>
+        ) : errorMsg ? (
+          <div className="ov-error-line" role="alert">
+            {errorMsg}
+          </div>
+        ) : latestDrop ? (
+          <div className={`ov-verdict ${verdictTone(latestDrop.verdict)}`}>
+            <div className="ov-verdict-top">
+              <span className={`verdict-seal is-mini ${verdictTone(latestDrop.verdict)}`}>
+                <VerdictIcon verdict={latestDrop.verdict} size={11} />
+                <span>
+                  {latestDrop.verdict} · {latestDrop.score}
+                </span>
+              </span>
+              <div className="ov-verdict-btns">
+                {(latestDrop.item.slot !== 'Unknown' || latestDrop.item.category === 'gem') && (
+                  <button
+                    type="button"
+                    className="ov-equip-btn"
+                    disabled={busy}
+                    onClick={() => void handleEquip(latestDrop.id)}
+                    title={t.char.equipDrop}
+                  >
+                    <Check size={12} strokeWidth={2.5} aria-hidden="true" />
+                    <span>{t.char.equipDrop}</span>
+                  </button>
+                )}
+                {latestDrop.item.explicits.length > 0 && (
+                  <button
+                    type="button"
+                    className="ov-icon-btn"
+                    aria-label={t.overlay.expandMods}
+                    onClick={() => setModsOpen((v) => !v)}
+                  >
+                    <Plus size={12} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ov-icon-btn"
+                  aria-label={t.char.dismiss}
+                  disabled={busy}
+                  onClick={() => void handleDismiss(latestDrop.id)}
+                >
+                  <X size={12} strokeWidth={2} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            <div className={`ov-item-name rar-${latestDrop.item.rarity.toLowerCase()}`}>
+              {latestDrop.item.name}
+            </div>
+
+            {latestDrop.comparison.length > 0 && (
+              <div className="delta-pills">
+                {latestDrop.comparison.slice(0, 3).map((c, i) => (
+                  <span
+                    key={i}
+                    className={`delta-pill ${c.trim().startsWith('+') ? 'is-pos' : c.trim().startsWith('-') ? 'is-neg' : ''}`}
+                  >
+                    {c}
+                  </span>
+                ))}
+              </div>
             )}
-            <span>Ctrl+C</span>
-          </button>
 
+            {modsOpen && (
+              <ul className="ov-mods">
+                {latestDrop.item.explicits.slice(0, 5).map((m, i) => (
+                  <li key={i}>{m}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
+
+        {/* Minimal Bottom Action Micro-Strip */}
+        <footer className="ov-foot">
+          <span className={`ov-live-pill ${ctrlCOn ? 'is-on' : ''}`}>
+            <span className="ov-dot" aria-hidden="true" />
+            <span>{t.overlay.readyHint}</span>
+          </span>
           <button
             type="button"
-            className="btn btn-sm"
+            className="ov-scan-btn"
             disabled={busy}
             onClick={() => void handleScan()}
           >
-            <Camera size={13} strokeWidth={1.75} aria-hidden="true" />
-            <span>{t.gear.scanScreen}</span>
+            <Camera size={12} strokeWidth={2} aria-hidden="true" />
+            <span>{t.char.scan}</span>
           </button>
-        </div>
-
-        {/* Latest AI Verdict Card */}
-        <section className="hud-card" aria-label={t.overlay.latestEvalTitle}>
-          <div className="hud-card-label">
-            <Scale size={13} strokeWidth={1.75} aria-hidden="true" />
-            <span>{t.overlay.latestEvalTitle}</span>
-          </div>
-
-          {evaluatingName ? (
-            <div className="chat-thinking">
-              {t.overlay.evaluatingNow} ({evaluatingName})
-            </div>
-          ) : errorMsg ? (
-            <div className="field-error" role="alert">
-              {errorMsg}
-            </div>
-          ) : latestDrop ? (
-            <>
-              <div className="triage-head">
-                <span className={`verdict-badge ${verdictClass(latestDrop.verdict)}`}>
-                  {latestDrop.verdict} · {latestDrop.score}
-                </span>
-                <div className="triage-actions">
-                  {(latestDrop.item.slot !== 'Unknown' || latestDrop.item.category === 'gem') && (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ok"
-                      disabled={busy}
-                      onClick={() => void handleEquip(latestDrop.id)}
-                    >
-                      <Check size={12} strokeWidth={2.5} aria-hidden="true" />
-                      <span>{t.gear.equipDrop}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-icon"
-                    style={{ width: 26, height: 26 }}
-                    aria-label={t.gear.dismiss}
-                    onClick={() => void handleDismiss(latestDrop.id)}
-                  >
-                    <X size={13} strokeWidth={1.75} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-              <div className={`hud-item-name rarity-${latestDrop.item.rarity}`}>
-                {latestDrop.item.name}
-              </div>
-              <div className="triage-headline">{latestDrop.headline}</div>
-              {latestDrop.comparison.length > 0 && (
-                <ul className="triage-deltas">
-                  {latestDrop.comparison.slice(0, 3).map((c, i) => (
-                    <li key={i}>{c}</li>
-                  ))}
-                </ul>
-              )}
-            </>
-          ) : (
-            <div className="hud-muted">{t.overlay.noEvalYet}</div>
-          )}
-        </section>
-
-        <div className="hud-footer">
-          <Gamepad2 size={13} strokeWidth={1.75} aria-hidden="true" />
-          <span>{t.overlay.gamepadHint}</span>
-        </div>
-      </main>
+        </footer>
+      </div>
     </div>
   );
 }

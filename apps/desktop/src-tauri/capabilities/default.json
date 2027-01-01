@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for ExileTome Desktop and Overlay HUD",
-  "windows": ["main", "overlay"],
+  "description": "Default capability for ExileTome Desktop, Semi-Transparent Overlay, and 2nd-Screen Monitor",
+  "windows": ["main", "overlay", "second-screen"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

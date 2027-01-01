@@ -1,0 +1,628 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Camera, ClipboardCopy, Layers, Radio, X } from 'lucide-react';
+import {
+  captureClipboardItem,
+  deleteTriageDrop,
+  equipTriageDrop,
+  evaluateVisionImageBase64,
+  fetchLedger,
+  fetchSnapshot,
+  fetchStatus,
+  openOverlayWindow,
+  removeEquippedItem,
+  scanScreenNow,
+  setCaptureMode,
+  setClipboardWatcher,
+  subscribeLiveEvents,
+  toggleLedgerPassive,
+  updateAiConfig,
+} from '../api';
+import { COPY } from '../i18n';
+import {
+  CaptureMode,
+  CharacterLedger,
+  GearSlot,
+  Language,
+  LiveCharacterSnapshot,
+  RuntimeStatus,
+} from '../types';
+import {
+  LANG_STORAGE_KEY,
+  computeGearVitals,
+  readStoredLang,
+  writeStoredLang,
+} from '../utils/stats';
+import { ItemLens } from './ItemLens';
+import { PasteModal } from './Modals';
+import { PaperdollAltar } from './PaperdollAltar';
+import { BrandCrest, ElementIcon, GemOrb, PassiveNodeIcon, gemColorClass } from './RpgIcons';
+import { TriagePanel } from './TriagePanel';
+
+/**
+ * Dedicated Resizable 2nd-Screen Monitor Companion Cockpit (`?view=second-screen`).
+ * Completely distinct from the translucent Overlay: 3-column zero-scroll live-mapping board
+ * (Paperdoll + Permanent Route & Gems + AI Drop Triage) so you never click tabs mid-map!
+ */
+export function SecondScreenHud() {
+  const [lang, setLang] = useState<Language>(readStoredLang);
+  const [status, setStatus] = useState<RuntimeStatus | null>(null);
+  const [snapshot, setSnapshot] = useState<LiveCharacterSnapshot | null>(null);
+  const [ledger, setLedger] = useState<CharacterLedger | null>(null);
+  const [weaponSet, setWeaponSet] = useState<1 | 2>(1);
+  const [inspectedSlot, setInspectedSlot] = useState<GearSlot | null>(null);
+  const [evaluatingLabel, setEvaluatingLabel] = useState<string | null>(null);
+  const [highlightTarget, setHighlightTarget] = useState<{ slot: GearSlot | null; score: number | null }>({
+    slot: null,
+    score: null,
+  });
+  const [busy, setBusy] = useState(false);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteSlot, setPasteSlot] = useState<GearSlot | undefined>(undefined);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const statusSeqRef = useRef(0);
+  const snapSeqRef = useRef(0);
+  const ledgerSeqRef = useRef(0);
+  const aiStatusSeqRef = useRef(0);
+  const errorTimerRef = useRef<number | null>(null);
+
+  const t = COPY[lang];
+
+  const showError = useCallback((msg: string) => {
+    setErrorMsg(msg);
+    if (errorTimerRef.current) window.clearTimeout(errorTimerRef.current);
+    errorTimerRef.current = window.setTimeout(() => {
+      setErrorMsg((prev) => (prev === msg ? null : prev));
+    }, 5000);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const sSeq = statusSeqRef.current;
+    const snSeq = snapSeqRef.current;
+    const lSeq = ledgerSeqRef.current;
+
+    void fetchStatus()
+      .then((st) => {
+        if (!cancelled && statusSeqRef.current === sSeq) setStatus(st);
+      })
+      .catch((err) => {
+        if (!cancelled) showError(err instanceof Error ? err.message : String(err));
+      });
+    void fetchSnapshot()
+      .then((snap) => {
+        if (!cancelled && snapSeqRef.current === snSeq) setSnapshot(snap);
+      })
+      .catch((err) => {
+        if (!cancelled) showError(err instanceof Error ? err.message : String(err));
+      });
+    void fetchLedger()
+      .then((led) => {
+        if (!cancelled && ledgerSeqRef.current === lSeq) setLedger(led);
+      })
+      .catch((err) => {
+        if (!cancelled) showError(err instanceof Error ? err.message : String(err));
+      });
+
+    const unsub = subscribeLiveEvents({
+      onSnapshot: (snap) => {
+        if (cancelled) return;
+        snapSeqRef.current += 1;
+        setSnapshot(snap);
+      },
+      onStatus: (st) => {
+        if (cancelled) return;
+        statusSeqRef.current += 1;
+        setStatus(st);
+      },
+      onLedger: (led) => {
+        if (cancelled) return;
+        ledgerSeqRef.current += 1;
+        setLedger(led);
+      },
+      onEvaluatingDrop: (info) => {
+        if (cancelled) return;
+        setEvaluatingLabel(info.name);
+      },
+      onDropEvaluated: () => {
+        if (cancelled) return;
+        setEvaluatingLabel(null);
+      },
+      onAiError: (info) => {
+        if (cancelled) return;
+        setEvaluatingLabel(null);
+        showError(info.error);
+      },
+    });
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === LANG_STORAGE_KEY && (e.newValue === 'en' || e.newValue === 'pt-BR')) {
+        setLang(e.newValue);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+
+    return () => {
+      cancelled = true;
+      if (errorTimerRef.current) window.clearTimeout(errorTimerRef.current);
+      window.removeEventListener('storage', onStorage);
+      unsub();
+    };
+  }, [showError]);
+
+  useEffect(() => {
+    if (!inspectedSlot) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector('[role="dialog"]')) return;
+      if (e.key === 'Escape') setInspectedSlot(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [inspectedSlot]);
+
+  const handleHighlightSlot = useCallback((slot: GearSlot | null, score: number | null) => {
+    setHighlightTarget((prev) =>
+      prev.slot === slot && prev.score === score ? prev : { slot, score },
+    );
+  }, []);
+
+  const vitals = useMemo(
+    () => computeGearVitals(snapshot?.equipped_items ?? {}),
+    [snapshot?.equipped_items],
+  );
+  const char = snapshot?.character;
+  const roadmap = ledger?.passive_roadmap ?? [];
+  const gems = snapshot?.captured_gems ?? [];
+  const drops = ledger?.triage_items ?? [];
+  const ctrlCOn = Boolean(status?.clipboard_watcher_enabled);
+  const captureMode: CaptureMode = status?.capture_mode ?? 'evaluate';
+
+  const resEntries: Array<{ key: 'fire' | 'cold' | 'lightning' | 'chaos'; label: string; value: number }> = [
+    { key: 'fire', label: t.char.fire, value: vitals.fireRes },
+    { key: 'cold', label: t.char.cold, value: vitals.coldRes },
+    { key: 'lightning', label: t.char.lightning, value: vitals.lightningRes },
+    { key: 'chaos', label: t.char.chaos, value: vitals.chaosRes },
+  ];
+
+  const handleToggleCtrlC = async () => {
+    if (!status) {
+      showError(t.toast.unavailable);
+      return;
+    }
+    try {
+      const next = await setClipboardWatcher(!status.clipboard_watcher_enabled);
+      statusSeqRef.current += 1;
+      setStatus((prev) => (prev ? { ...prev, clipboard_watcher_enabled: next } : prev));
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleModeChange = async (mode: CaptureMode) => {
+    try {
+      const next = await setCaptureMode(mode);
+      statusSeqRef.current += 1;
+      setStatus((prev) => (prev ? { ...prev, capture_mode: next } : prev));
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleScan = async () => {
+    setBusy(true);
+    setEvaluatingLabel('Screen Scan');
+    try {
+      await scanScreenNow();
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEvaluatingLabel(null);
+      setBusy(false);
+    }
+  };
+
+  const handleEquip = async (id: string) => {
+    setBusy(true);
+    const snSeq = snapSeqRef.current;
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const res = await equipTriageDrop(id);
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
+        setSnapshot(res.snapshot);
+      }
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(res.ledger);
+      }
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDismiss = async (id: string) => {
+    setBusy(true);
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const next = await deleteTriageDrop(id);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(next);
+      }
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTogglePassive = async (id: string) => {
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const next = await toggleLedgerPassive(id);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(next);
+      }
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRemoveItem = async (slot: GearSlot) => {
+    setBusy(true);
+    const snSeq = snapSeqRef.current;
+    try {
+      await removeEquippedItem(slot);
+      const snap = await fetchSnapshot();
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
+        setSnapshot(snap);
+      }
+      setInspectedSlot(null);
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOpenOverlay = async () => {
+    try {
+      await openOverlayWindow('overlay');
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleToggleLang = () => {
+    const next: Language = lang === 'pt-BR' ? 'en' : 'pt-BR';
+    setLang(next);
+    writeStoredLang(next);
+    const aiSeq = ++aiStatusSeqRef.current;
+    void updateAiConfig({ response_language: next }).catch((err) => {
+      if (aiStatusSeqRef.current === aiSeq) {
+        showError(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleCaptureClipboard = async (
+    rawText: string,
+    slotOverride?: string,
+    mode?: CaptureMode,
+  ) => {
+    setBusy(true);
+    const snSeq = snapSeqRef.current;
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const res = await captureClipboardItem(rawText, slotOverride, mode);
+      if (res.kind === 'evaluated' && res.evaluation && res.ledger) {
+        if (ledgerSeqRef.current === lSeq) {
+          ledgerSeqRef.current += 1;
+          setLedger(res.ledger);
+        }
+      } else {
+        const snap = await fetchSnapshot();
+        if (snapSeqRef.current === snSeq) {
+          snapSeqRef.current += 1;
+          setSnapshot(snap);
+        }
+      }
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEvaluateImage = async (b64: string, mime: string) => {
+    setBusy(true);
+    setEvaluatingLabel('Vision');
+    const lSeq = ledgerSeqRef.current;
+    try {
+      const res = await evaluateVisionImageBase64(b64, mime);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
+        setLedger(res.ledger);
+      }
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+      throw err;
+    } finally {
+      setEvaluatingLabel(null);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="ss-root">
+      {/* Unified 2nd-Screen Live Header */}
+      <header className="ss-header">
+        <div className="ss-brand">
+          <BrandCrest size={20} />
+          <span className="ss-char-name">{char?.character_name ?? 'ExileTome'}</span>
+          {char?.level != null && (
+            <span className="crest-lvl">
+              {t.char.lvl} {char.level}
+            </span>
+          )}
+          {char?.class_or_ascendancy && <span className="crest-asc">{char.class_or_ascendancy}</span>}
+          {char?.current_scene_name && (
+            <span className="crest-scene">{char.current_scene_name}</span>
+          )}
+        </div>
+
+        <div className="res-strip">
+          {resEntries.map((r) => (
+            <div key={r.key} className={`res-pill res-${r.key}`} title={`${r.label}: ${r.value}%`}>
+              <span className="res-pill-top">
+                <ElementIcon element={r.key} size={12} />
+                <span className="res-val">{r.value}%</span>
+              </span>
+              <span className="res-bar-track" aria-hidden="true">
+                <span
+                  className="res-bar-fill"
+                  style={{ width: `${Math.min(100, Math.max(0, Math.round((r.value / 75) * 100)))}%` }}
+                />
+              </span>
+            </div>
+          ))}
+        </div>
+
+        <div className="ss-controls">
+          <div className="seg-pill" role="group" aria-label="Capture Mode">
+            <button
+              type="button"
+              className={captureMode === 'equip' ? 'is-active' : ''}
+              onClick={() => void handleModeChange('equip')}
+            >
+              {t.char.modeEquip}
+            </button>
+            <button
+              type="button"
+              className={captureMode === 'evaluate' ? 'is-active' : ''}
+              onClick={() => void handleModeChange('evaluate')}
+            >
+              {t.char.modeEval}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className={`btn-rpg btn-sm ${ctrlCOn ? 'btn-ok' : 'btn-gold'}`}
+            onClick={() => void handleToggleCtrlC()}
+          >
+            {ctrlCOn ? (
+              <Radio size={13} strokeWidth={2} aria-hidden="true" />
+            ) : (
+              <ClipboardCopy size={13} strokeWidth={1.75} aria-hidden="true" />
+            )}
+            <span>Ctrl+C</span>
+          </button>
+
+          <button type="button" className="btn-rpg btn-sm" disabled={busy} onClick={() => void handleScan()}>
+            <Camera size={13} strokeWidth={1.75} aria-hidden="true" />
+            <span>{t.char.scan}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-rpg btn-ghost btn-sm"
+            onClick={() => void handleOpenOverlay()}
+            title={t.nav.overlay}
+          >
+            <Layers size={13} strokeWidth={1.75} aria-hidden="true" />
+            <span>{t.nav.overlay}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-rpg btn-ghost btn-sm"
+            onClick={handleToggleLang}
+          >
+            {lang === 'pt-BR' ? 'PT' : 'EN'}
+          </button>
+        </div>
+      </header>
+
+      {/* 3-Column Zero-Scroll Live Mapping Cockpit */}
+      <main className="ss-cockpit">
+        {/* Col 1: Equipment Paperdoll + Floating On-Demand Item Lens */}
+        <section className="ss-col ss-col-gear" aria-label={t.secondScreen.gearCol}>
+          <div className="folio-subhead">
+            <span className="folio-kicker">{t.secondScreen.gearCol}</span>
+            <div className="seg-pill" role="group" aria-label="Weapon Set">
+              <button
+                type="button"
+                className={weaponSet === 1 ? 'is-active' : ''}
+                onClick={() => setWeaponSet(1)}
+              >
+                {t.char.set1}
+              </button>
+              <button
+                type="button"
+                className={weaponSet === 2 ? 'is-active' : ''}
+                onClick={() => setWeaponSet(2)}
+              >
+                {t.char.set2}
+              </button>
+            </div>
+          </div>
+
+          <div className="ss-gear-stage">
+            <PaperdollAltar
+              lang={lang}
+              items={snapshot?.equipped_items ?? {}}
+              weaponSet={weaponSet}
+              selectedSlot={inspectedSlot}
+              highlightedSlot={highlightTarget.slot}
+              highlightedScore={highlightTarget.score}
+              compact
+              onSelectSlot={(slot) => setInspectedSlot((prev) => (prev === slot ? null : slot))}
+            />
+
+            {inspectedSlot && (
+              <div className="ss-lens-overlay">
+                <ItemLens
+                  lang={lang}
+                  slot={inspectedSlot}
+                  item={snapshot?.equipped_items[inspectedSlot]}
+                  busy={busy}
+                  asPopover
+                  onClose={() => setInspectedSlot(null)}
+                  onPasteIntoSlot={(slot) => {
+                    setInspectedSlot(null);
+                    setPasteSlot(slot);
+                    setPasteOpen(true);
+                  }}
+                  onRemoveItem={(slot) => void handleRemoveItem(slot)}
+                />
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Col 2: ALWAYS VISIBLE Next Passives + Equipped Gems (Zero Tab-Switching Mid-Map!) */}
+        <section className="ss-col ss-col-mid" aria-label={t.secondScreen.routeGemsCol}>
+          <div className="ss-mid-half">
+            <div className="folio-subhead">
+              <span className="folio-kicker">{t.secondScreen.nextPassives}</span>
+              <span className="folio-counter">
+                {roadmap.filter((r) => r.completed).length}/{roadmap.length}
+              </span>
+            </div>
+            <div className="route-list">
+              {roadmap.length === 0 ? (
+                <div className="drawer-empty">{t.char.noRoute}</div>
+              ) : (
+                roadmap.map((node, idx) => (
+                  <button
+                    key={node.id}
+                    type="button"
+                    className={`route-row is-compact ${node.completed ? 'is-done' : ''} ${node.kind === 'ascendancy' ? 'is-asc' : ''}`}
+                    onClick={() => void handleTogglePassive(node.id)}
+                  >
+                    <PassiveNodeIcon
+                      isAscendancy={node.kind === 'ascendancy'}
+                      completed={node.completed}
+                      index={idx + 1}
+                    />
+                    <div className="route-row-text">
+                      <div className="route-row-head">
+                        <span className="route-row-name">
+                          {lang === 'pt-BR' ? node.name_pt || node.name_en : node.name_en || node.name_pt}
+                        </span>
+                        {node.kind === 'ascendancy' && <span className="rpg-chip chip-gold">ASC</span>}
+                      </div>
+                      <div className="route-row-sub">{node.reason}</div>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="ss-mid-half">
+            <div className="folio-subhead">
+              <span className="folio-kicker">{t.secondScreen.gemsTitle}</span>
+              <span className="folio-counter">{gems.length}</span>
+            </div>
+            <div className="gem-list">
+              {gems.length === 0 ? (
+                <div className="drawer-empty">{t.char.noGems}</div>
+              ) : (
+                gems.map((gem) => (
+                  <div key={gem.id} className="gem-row is-compact">
+                    <GemOrb colorClass={gemColorClass(gem)} kind={gem.kind} size={24} />
+                    <div className="gem-row-body">
+                      <div className="gem-row-top">
+                        <span className="gem-row-name">{gem.name}</span>
+                        {gem.level != null && (
+                          <span className="rpg-chip chip-ok">
+                            {t.char.lvl} {gem.level}
+                          </span>
+                        )}
+                      </div>
+                      {gem.tags.length > 0 && (
+                        <div className="gem-row-tags">{gem.tags.slice(0, 3).join(' · ')}</div>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* Col 3: Live AI Drop Triage Accordion */}
+        <section className="ss-col ss-col-triage" aria-label={t.secondScreen.triageCol}>
+          <div className="folio-subhead">
+            <span className="folio-kicker">{t.secondScreen.triageCol}</span>
+            <span className="folio-counter">{drops.length}</span>
+          </div>
+
+          <TriagePanel
+            lang={lang}
+            drops={drops}
+            evaluatingLabel={evaluatingLabel}
+            busy={busy}
+            onEquipDrop={(id) => void handleEquip(id)}
+            onDeleteDrop={(id) => void handleDismiss(id)}
+            onHighlightSlot={handleHighlightSlot}
+          />
+        </section>
+      </main>
+
+      <PasteModal
+        open={pasteOpen}
+        lang={lang}
+        defaultSlot={pasteSlot}
+        captureMode={captureMode}
+        busy={busy}
+        onClose={() => setPasteOpen(false)}
+        onCapture={handleCaptureClipboard}
+        onEvaluateImage={handleEvaluateImage}
+      />
+
+      {errorMsg && (
+        <div className="toast-anchor">
+          <div className="rpg-toast is-err" role="alert" aria-live="assertive">
+            <span>{errorMsg}</span>
+            <button
+              type="button"
+              className="btn-icon-quiet"
+              aria-label="Dismiss"
+              onClick={() => setErrorMsg(null)}
+            >
+              <X size={13} strokeWidth={2} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,18 +1,10 @@
-import { Fragment, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  Gamepad2,
-  Layers,
-  RefreshCw,
-  Settings,
-  X,
-} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Layers, Monitor, RefreshCw, X } from 'lucide-react';
 import {
   captureClipboardItem,
   checkApiHealth,
   closeOverlayWindow,
+  closeSecondScreenWindow,
   copyToClipboard,
   deleteTriageDrop,
   equipTriageDrop,
@@ -24,6 +16,7 @@ import {
   fetchStatus,
   launchCliLogin,
   openOverlayWindow,
+  openSecondScreenWindow,
   probeApiHealth,
   removeCapturedGem,
   removeEquippedItem,
@@ -38,12 +31,18 @@ import {
   toggleLedgerPassive,
   updateAiConfig,
 } from './api';
-import { BrandMark } from './components/BrandMark';
-import { EquipmentPaperdoll } from './components/EquipmentPaperdoll';
-import { PasteItemDialog, SettingsSheet } from './components/Modals';
+import { CharacterView } from './components/CharacterView';
+import { PasteModal, SettingsModal, SettingsTab } from './components/Modals';
 import { PassivesView } from './components/PassivesView';
+import {
+  BrandCrest,
+  GiBranchArrow,
+  GiCompass,
+  GiCrestedHelmet,
+  GiGamepad,
+} from './components/RpgIcons';
 import { StrategistView } from './components/StrategistView';
-import { UI_COPY } from './i18n';
+import { COPY } from './i18n';
 import {
   AiConfigUpdate,
   AiProviderKind,
@@ -53,12 +52,18 @@ import {
   GearSlot,
   Language,
   LiveCharacterSnapshot,
-  OverlayMode,
   RuntimeStatus,
 } from './types';
+import {
+  LANG_STORAGE_KEY,
+  SetupPhase,
+  readSetupPhase,
+  readStoredLang,
+  writeSetupPhase,
+  writeStoredLang,
+} from './utils/stats';
 
-type TabId = 'character' | 'strategist' | 'passives';
-type ActiveOverlay = 'paste' | 'settings' | null;
+type NavTab = 'character' | 'strategist' | 'passives';
 
 const EMPTY_SNAPSHOT: LiveCharacterSnapshot = {
   schema_version: 2,
@@ -85,128 +90,101 @@ const EMPTY_SNAPSHOT: LiveCharacterSnapshot = {
   active_sources: [],
 };
 
-const LANG_STORAGE_KEY = 'exiletome.lang';
-
-function readStoredLang(): Language {
-  try {
-    const stored = window.localStorage.getItem(LANG_STORAGE_KEY);
-    if (stored === 'en' || stored === 'pt-BR') return stored;
-  } catch {
-    // ignore storage errors in restricted webviews
-  }
-  return 'pt-BR';
-}
-
 export function App() {
   const [lang, setLangState] = useState<Language>(readStoredLang);
-  const langRef = useRef<Language>(lang);
-  langRef.current = lang;
-  const aiStatusSeqRef = useRef(0);
-  const setLang = useCallback((next: Language) => {
-    setLangState(next);
-    langRef.current = next;
-    try {
-      window.localStorage.setItem(LANG_STORAGE_KEY, next);
-    } catch {
-      // ignore
-    }
-    const aiSeqBefore = ++aiStatusSeqRef.current;
-    void updateAiConfig({ response_language: next })
-      .then((nextAi) => {
-        if (aiStatusSeqRef.current === aiSeqBefore) {
-          setAiStatus(nextAi);
-        }
-      })
-      .catch(() => {
-        // ignore transient backend unavailability during startup
-      });
-  }, []);
-  const [tab, setTab] = useState<TabId>('character');
+  const [tab, setTab] = useState<NavTab>('character');
   const [snapshot, setSnapshot] = useState<LiveCharacterSnapshot>(EMPTY_SNAPSHOT);
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
   const [aiStatus, setAiStatus] = useState<AiPublicStatus | null>(null);
   const [ledger, setLedger] = useState<CharacterLedger | null>(null);
   const [apiOnline, setApiOnline] = useState(false);
-  const [webGamepadConnected, setWebGamepadConnected] = useState(false);
+  const [webGamepad, setWebGamepad] = useState(false);
   const [busy, setBusy] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [evaluatingLabel, setEvaluatingLabel] = useState<string | null>(null);
-  const [forceSetupStep, setForceSetupStep] = useState<1 | 2 | 3 | null>(null);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
 
-  const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null);
+  // Persisted Strategist setup phase (survives tab switches so user NEVER gets kicked back!)
+  const [setupPhase, setSetupPhaseState] = useState<SetupPhase>(() => readSetupPhase() ?? 'paths');
+  const [reconfiguring, setReconfiguring] = useState(false);
+
+  // Modals
+  const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteSlot, setPasteSlot] = useState<GearSlot | undefined>(undefined);
-  const [activityExpanded, setActivityExpanded] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('commands');
 
-  const pasteOpen = activeOverlay === 'paste';
-  const settingsOpen = activeOverlay === 'settings';
-
-  // Sequence guards preserving strict concurrency safety across live events + startup probes
-  const latestApiErrorRef = useRef<string | null>(null);
-  const statusEventSeqRef = useRef(0);
-  const snapshotEventSeqRef = useRef(0);
-  const ledgerEventSeqRef = useRef(0);
-  const healthProbeSeqRef = useRef(0);
-  const removingItemRef = useRef(false);
+  // Strict sequence guards
+  const langRef = useRef<Language>(lang);
+  langRef.current = lang;
+  const aiStatusRef = useRef<AiPublicStatus | null>(aiStatus);
+  aiStatusRef.current = aiStatus;
+  const aiStatusSeqRef = useRef(0);
+  const aiMutationsInFlightRef = useRef(0);
+  const statusSeqRef = useRef(0);
+  const snapSeqRef = useRef(0);
+  const ledgerSeqRef = useRef(0);
+  const healthSeqRef = useRef(0);
+  const apiErrRef = useRef<string | null>(null);
   const togglingCtrlCRef = useRef(false);
-  const settingsBtnRef = useRef<HTMLButtonElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
-  const t = UI_COPY[lang];
+  const t = COPY[lang];
+
+  const refreshAiStatus = useCallback(async (isCancelled?: () => boolean) => {
+    if (aiMutationsInFlightRef.current > 0) return;
+    const aiSeq = ++aiStatusSeqRef.current;
+    try {
+      const nextAi = await fetchAiStatus();
+      if (!isCancelled?.() && aiStatusSeqRef.current === aiSeq) {
+        aiStatusRef.current = nextAi;
+        setAiStatus(nextAi);
+      }
+    } catch {
+      // ignore transient backend unavailability
+    }
+  }, []);
+
+  const setLang = useCallback((next: Language) => {
+    setLangState(next);
+    langRef.current = next;
+    writeStoredLang(next);
+    aiMutationsInFlightRef.current += 1;
+    const aiSeq = ++aiStatusSeqRef.current;
+    void updateAiConfig({ response_language: next })
+      .then((nextAi) => {
+        if (aiStatusSeqRef.current === aiSeq) {
+          aiStatusRef.current = nextAi;
+          setAiStatus(nextAi);
+        }
+      })
+      .catch(() => {
+        // ignore transient backend unavailability during startup
+      })
+      .finally(() => {
+        aiMutationsInFlightRef.current -= 1;
+      });
+  }, []);
+
+  const setSetupPhase = useCallback((phase: SetupPhase) => {
+    setSetupPhaseState(phase);
+    writeSetupPhase(phase);
+  }, []);
 
   const showToast = useCallback((text: string, isError = false) => {
     setToast({ text, isError });
-    window.setTimeout(() => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
       setToast((prev) => (prev?.text === text ? null : prev));
-    }, 4500);
+    }, 4200);
   }, []);
-
-  const refreshStatusAndHealth = useCallback(
-    async (withStartupRetry = false, notifyError = false, isCancelled?: () => boolean) => {
-      const statusSeqAtStart = statusEventSeqRef.current;
-      const aiSeqAtStart = aiStatusSeqRef.current;
-      try {
-        const [st, ai] = await Promise.all([fetchStatus(), fetchAiStatus().catch(() => null)]);
-        if (isCancelled?.()) return;
-        if (ai && aiStatusSeqRef.current === aiSeqAtStart) {
-          setAiStatus(ai);
-        }
-        if (statusEventSeqRef.current !== statusSeqAtStart) return;
-        latestApiErrorRef.current = st.api_error ?? null;
-        setStatus(st);
-        if (st.api_error) {
-          healthProbeSeqRef.current += 1;
-          setApiOnline(false);
-          if (notifyError) {
-            showToast(st.api_error, true);
-          }
-          return;
-        }
-        const probeSeq = ++healthProbeSeqRef.current;
-        const healthy = withStartupRetry ? await probeApiHealth() : await checkApiHealth();
-        if (
-          isCancelled?.() ||
-          latestApiErrorRef.current ||
-          healthProbeSeqRef.current !== probeSeq ||
-          statusEventSeqRef.current !== statusSeqAtStart
-        ) {
-          return;
-        }
-        setApiOnline(healthy);
-      } catch {
-        if (!isCancelled?.() && statusEventSeqRef.current === statusSeqAtStart) {
-          setApiOnline(false);
-        }
-      }
-    },
-    [showToast],
-  );
 
   const refreshAll = useCallback(
     async (isCancelled?: () => boolean) => {
-      const statusSeqAtStart = statusEventSeqRef.current;
-      const snapshotSeqAtStart = snapshotEventSeqRef.current;
-      const ledgerSeqAtStart = ledgerEventSeqRef.current;
-      const aiSeqAtStart = aiStatusSeqRef.current;
+      const sSeq = statusSeqRef.current;
+      const snSeq = snapSeqRef.current;
+      const lSeq = ledgerSeqRef.current;
+      const aiSeq = aiStatusSeqRef.current;
       try {
         const [st, snap, led, ai] = await Promise.all([
           fetchStatus(),
@@ -215,59 +193,51 @@ export function App() {
           fetchAiStatus().catch(() => null),
         ]);
         if (isCancelled?.()) return;
-        if (snapshotEventSeqRef.current === snapshotSeqAtStart) {
-          setSnapshot(snap);
-        }
-        if (led && ledgerEventSeqRef.current === ledgerSeqAtStart) {
-          setLedger(led);
-        }
-        if (ai && aiStatusSeqRef.current === aiSeqAtStart) {
+        if (snapSeqRef.current === snSeq) setSnapshot(snap);
+        if (led && ledgerSeqRef.current === lSeq) setLedger(led);
+        if (ai && aiStatusSeqRef.current === aiSeq) {
+          aiStatusSeqRef.current += 1;
+          aiStatusRef.current = ai;
           setAiStatus(ai);
         }
-        if (statusEventSeqRef.current !== statusSeqAtStart) return;
-        latestApiErrorRef.current = st.api_error ?? null;
+        if (statusSeqRef.current !== sSeq) return;
+        apiErrRef.current = st.api_error ?? null;
         setStatus(st);
         if (st.api_error) {
-          healthProbeSeqRef.current += 1;
+          healthSeqRef.current += 1;
           setApiOnline(false);
           showToast(st.api_error, true);
           return;
         }
-        const probeSeq = ++healthProbeSeqRef.current;
-        const healthy = await probeApiHealth();
-        if (
-          isCancelled?.() ||
-          latestApiErrorRef.current ||
-          healthProbeSeqRef.current !== probeSeq ||
-          statusEventSeqRef.current !== statusSeqAtStart
-        ) {
-          return;
+        const hSeq = ++healthSeqRef.current;
+        const ok = await probeApiHealth();
+        if (isCancelled?.() || apiErrRef.current || healthSeqRef.current !== hSeq) return;
+        setApiOnline(ok);
+        if (ok && !aiStatusRef.current) {
+          void refreshAiStatus(isCancelled);
         }
-        setApiOnline(healthy);
       } catch {
-        if (!isCancelled?.() && statusEventSeqRef.current === statusSeqAtStart) {
-          setApiOnline(false);
-        }
+        if (!isCancelled?.() && statusSeqRef.current === sSeq) setApiOnline(false);
       }
     },
-    [showToast],
+    [refreshAiStatus, showToast],
   );
 
   useEffect(() => {
     let cancelled = false;
     const isCancelled = () => cancelled;
+    void refreshAll(isCancelled);
 
-    refreshAll(isCancelled);
     const unsub = subscribeLiveEvents({
-      onSnapshot: (nextSnap) => {
+      onSnapshot: (next) => {
         if (cancelled) return;
-        snapshotEventSeqRef.current += 1;
-        setSnapshot(nextSnap);
+        snapSeqRef.current += 1;
+        setSnapshot(next);
       },
-      onLedger: (nextLedger) => {
+      onLedger: (next) => {
         if (cancelled) return;
-        ledgerEventSeqRef.current += 1;
-        setLedger(nextLedger);
+        ledgerSeqRef.current += 1;
+        setLedger(next);
       },
       onClipboardCaptured: (info) => {
         if (cancelled) return;
@@ -280,60 +250,57 @@ export function App() {
       onDropEvaluated: (ev) => {
         if (cancelled) return;
         setEvaluatingLabel(null);
-        showToast(`${ev.verdict} (${ev.score}) — ${ev.item.name}`);
+        showToast(`${ev.verdict} (${ev.score}) · ${ev.item.name}`);
       },
       onLevelUpAlert: (alert) => {
         if (cancelled) return;
-        const currentLang = langRef.current;
-        const banner = UI_COPY[currentLang].overlay.levelUpBanner;
-        const nextNode =
-          currentLang === 'pt-BR'
-            ? alert.next_passive_pt || alert.next_passive_en
-            : alert.next_passive_en || alert.next_passive_pt;
-        showToast(nextNode ? `${banner} ${nextNode}` : banner);
+        const activeLang = langRef.current;
+        const node =
+          activeLang === 'en'
+            ? alert.next_passive_en || alert.next_passive_pt
+            : alert.next_passive_pt || alert.next_passive_en;
+        const prefix = COPY[activeLang].overlay.levelUp;
+        showToast(node ? `${prefix} ${node}` : prefix);
       },
       onAiError: (info) => {
         if (cancelled) return;
         setEvaluatingLabel(null);
         showToast(info.error, true);
       },
-      onStatus: (nextStatus) => {
+      onStatus: (next) => {
         if (cancelled) return;
-        statusEventSeqRef.current += 1;
-        latestApiErrorRef.current = nextStatus.api_error ?? null;
-        setStatus(nextStatus);
-        if (nextStatus.api_error) {
-          healthProbeSeqRef.current += 1;
+        statusSeqRef.current += 1;
+        apiErrRef.current = next.api_error ?? null;
+        setStatus(next);
+        if (next.api_error) {
+          healthSeqRef.current += 1;
           setApiOnline(false);
-          showToast(nextStatus.api_error, true);
-        } else if (nextStatus.api_listening) {
-          const probeSeq = ++healthProbeSeqRef.current;
-          checkApiHealth().then((healthy) => {
-            if (cancelled || latestApiErrorRef.current || healthProbeSeqRef.current !== probeSeq) {
-              return;
+          showToast(next.api_error, true);
+        } else if (next.api_listening) {
+          const hSeq = ++healthSeqRef.current;
+          void checkApiHealth().then((ok) => {
+            if (!cancelled && !apiErrRef.current && healthSeqRef.current === hSeq) {
+              setApiOnline(ok);
+              if (ok && !aiStatusRef.current) {
+                void refreshAiStatus(isCancelled);
+              }
             }
-            setApiOnline(healthy);
           });
         } else {
-          healthProbeSeqRef.current += 1;
+          healthSeqRef.current += 1;
           setApiOnline(false);
         }
       },
     });
 
-    const onFocus = () => {
-      void refreshStatusAndHealth(false, false, isCancelled);
-    };
-    window.addEventListener('focus', onFocus);
-
-    // Web Gamepad API cross-platform controller detection
-    const checkWebGamepads = () => {
+    const checkPads = () => {
       const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
-      setWebGamepadConnected(Array.from(pads).some(Boolean));
+      setWebGamepad(Array.from(pads).some(Boolean));
     };
-    checkWebGamepads();
-    window.addEventListener('gamepadconnected', checkWebGamepads);
-    window.addEventListener('gamepaddisconnected', checkWebGamepads);
+    checkPads();
+    window.addEventListener('gamepadconnected', checkPads);
+    window.addEventListener('gamepaddisconnected', checkPads);
+
     const onStorage = (e: StorageEvent) => {
       if (e.key === LANG_STORAGE_KEY && (e.newValue === 'en' || e.newValue === 'pt-BR')) {
         langRef.current = e.newValue;
@@ -342,32 +309,40 @@ export function App() {
     };
     window.addEventListener('storage', onStorage);
 
+    const onFocus = () => {
+      if (!cancelled) {
+        void refreshAiStatus(isCancelled);
+      }
+    };
+    window.addEventListener('focus', onFocus);
+
     return () => {
       cancelled = true;
-      window.removeEventListener('focus', onFocus);
-      window.removeEventListener('gamepadconnected', checkWebGamepads);
-      window.removeEventListener('gamepaddisconnected', checkWebGamepads);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      window.removeEventListener('gamepadconnected', checkPads);
+      window.removeEventListener('gamepaddisconnected', checkPads);
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', onFocus);
       unsub();
     };
-  }, [refreshAll, refreshStatusAndHealth, showToast]);
+  }, [refreshAll, refreshAiStatus, showToast]);
 
   const handleSyncLog = async () => {
     setBusy(true);
-    const snapshotSeqBefore = snapshotEventSeqRef.current;
+    const snSeq = snapSeqRef.current;
+    const lSeq = ledgerSeqRef.current;
     try {
       const next = await syncClientLogNow();
-      if (snapshotEventSeqRef.current === snapshotSeqBefore) {
-        snapshotEventSeqRef.current += 1;
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
         setSnapshot(next);
       }
-      const ledgerSeqBeforeFetch = ledgerEventSeqRef.current;
       const led = await fetchLedger().catch(() => null);
-      if (led && ledgerEventSeqRef.current === ledgerSeqBeforeFetch) {
-        ledgerEventSeqRef.current += 1;
+      if (led && ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
         setLedger(led);
       }
-      showToast(t.toasts.synced);
+      showToast(t.toast.synced);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -375,27 +350,18 @@ export function App() {
     }
   };
 
-  const handleCopyJson = async () => {
-    try {
-      await copyToClipboard(JSON.stringify({ snapshot, ledger }, null, 2));
-      showToast(t.toasts.copiedJson);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleToggleCtrlCWatcher = async () => {
+  const handleToggleCtrlC = async () => {
     if (togglingCtrlCRef.current) return;
     if (!status) {
-      showToast(t.toasts.serviceUnavailable, true);
+      showToast(t.toast.unavailable, true);
       return;
     }
     togglingCtrlCRef.current = true;
     try {
       const next = await setClipboardWatcher(!status.clipboard_watcher_enabled);
-      statusEventSeqRef.current += 1;
+      statusSeqRef.current += 1;
       setStatus((prev) => (prev ? { ...prev, clipboard_watcher_enabled: next } : prev));
-      showToast(next ? t.gear.ctrlCActive : t.gear.ctrlCPaused);
+      showToast(next ? t.toast.ctrlCOn : t.toast.ctrlCOff);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -406,7 +372,7 @@ export function App() {
   const handleChangeCaptureMode = async (mode: CaptureMode) => {
     try {
       const next = await setCaptureMode(mode);
-      statusEventSeqRef.current += 1;
+      statusSeqRef.current += 1;
       setStatus((prev) => (prev ? { ...prev, capture_mode: next } : prev));
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
@@ -419,23 +385,23 @@ export function App() {
     mode?: CaptureMode,
   ) => {
     setBusy(true);
-    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    const snSeq = snapSeqRef.current;
+    const lSeq = ledgerSeqRef.current;
     try {
       const res = await captureClipboardItem(rawText, slotOverride, mode);
       if (res.kind === 'evaluated' && res.evaluation && res.ledger) {
-        if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+        if (ledgerSeqRef.current === lSeq) {
+          ledgerSeqRef.current += 1;
           setLedger(res.ledger);
         }
-        showToast(`${res.evaluation.verdict} (${res.evaluation.score}) — ${res.evaluation.item.name}`);
+        showToast(`${res.evaluation.verdict} (${res.evaluation.score}) · ${res.evaluation.item.name}`);
       } else {
-        const snapshotSeqBeforeFetch = snapshotEventSeqRef.current;
         const snap = await fetchSnapshot();
-        if (snapshotEventSeqRef.current === snapshotSeqBeforeFetch) {
-          snapshotEventSeqRef.current += 1;
+        if (snapSeqRef.current === snSeq) {
+          snapSeqRef.current += 1;
           setSnapshot(snap);
         }
-        const label = res.item?.name ?? res.gem?.name ?? 'Captured';
-        showToast(`${label} (${res.slot ?? 'Gem'})`);
+        showToast(`${res.item?.name ?? res.gem?.name ?? 'Captured'} (${res.slot ?? 'Gem'})`);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
@@ -445,16 +411,17 @@ export function App() {
     }
   };
 
-  const handleEvaluateImage = async (imageBase64: string, mimeType: string) => {
+  const handleEvaluateImage = async (b64: string, mime: string) => {
     setBusy(true);
     setEvaluatingLabel('Vision');
-    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    const lSeq = ledgerSeqRef.current;
     try {
-      const res = await evaluateVisionImageBase64(imageBase64, mimeType);
-      if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+      const res = await evaluateVisionImageBase64(b64, mime);
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
         setLedger(res.ledger);
       }
-      showToast(`${res.evaluation.verdict} (${res.evaluation.score}) — ${res.evaluation.item.name}`);
+      showToast(`${res.evaluation.verdict} (${res.evaluation.score}) · ${res.evaluation.item.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
       throw err;
@@ -467,15 +434,15 @@ export function App() {
   const handleScanScreen = async () => {
     setBusy(true);
     setEvaluatingLabel('Screen Scan');
+    const lSeq = ledgerSeqRef.current;
     try {
       const ev = await scanScreenNow();
-      const ledgerSeqBeforeFetch = ledgerEventSeqRef.current;
       const led = await fetchLedger().catch(() => null);
-      if (led && ledgerEventSeqRef.current === ledgerSeqBeforeFetch) {
-        ledgerEventSeqRef.current += 1;
+      if (led && ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
         setLedger(led);
       }
-      showToast(`${ev.verdict} (${ev.score}) — ${ev.item.name}`);
+      showToast(`${ev.verdict} (${ev.score}) · ${ev.item.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -485,34 +452,30 @@ export function App() {
   };
 
   const handleRemoveItem = async (slot: GearSlot) => {
-    if (busy || removingItemRef.current) return;
-    removingItemRef.current = true;
     setBusy(true);
+    const snSeq = snapSeqRef.current;
     try {
       await removeEquippedItem(slot);
-      const snapshotSeqBeforeFetch = snapshotEventSeqRef.current;
       const snap = await fetchSnapshot();
-      if (snapshotEventSeqRef.current === snapshotSeqBeforeFetch) {
-        snapshotEventSeqRef.current += 1;
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
         setSnapshot(snap);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     } finally {
-      removingItemRef.current = false;
       setBusy(false);
     }
   };
 
   const handleRemoveGem = async (gemId: string) => {
-    if (busy) return;
     setBusy(true);
+    const snSeq = snapSeqRef.current;
     try {
       await removeCapturedGem(gemId);
-      const snapshotSeqBeforeFetch = snapshotEventSeqRef.current;
       const snap = await fetchSnapshot();
-      if (snapshotEventSeqRef.current === snapshotSeqBeforeFetch) {
-        snapshotEventSeqRef.current += 1;
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
         setSnapshot(snap);
       }
     } catch (err) {
@@ -524,17 +487,19 @@ export function App() {
 
   const handleEquipTriage = async (evalId: string) => {
     setBusy(true);
-    const snapSeqBefore = ++snapshotEventSeqRef.current;
-    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    const snSeq = snapSeqRef.current;
+    const lSeq = ledgerSeqRef.current;
     try {
       const res = await equipTriageDrop(evalId);
-      if (snapshotEventSeqRef.current === snapSeqBefore) {
+      if (snapSeqRef.current === snSeq) {
+        snapSeqRef.current += 1;
         setSnapshot(res.snapshot);
       }
-      if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
         setLedger(res.ledger);
       }
-      showToast(t.toasts.equippedDrop);
+      showToast(t.toast.equipped);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -543,10 +508,11 @@ export function App() {
   };
 
   const handleDeleteTriage = async (evalId: string) => {
-    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    const lSeq = ledgerSeqRef.current;
     try {
       const next = await deleteTriageDrop(evalId);
-      if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
         setLedger(next);
       }
     } catch (err) {
@@ -554,19 +520,23 @@ export function App() {
     }
   };
 
-  const handleSaveAiConfig = async (update: AiConfigUpdate) => {
+  const handleSaveAiConfig = async (update: AiConfigUpdate): Promise<AiPublicStatus> => {
     setBusy(true);
-    const aiSeqBefore = ++aiStatusSeqRef.current;
+    aiMutationsInFlightRef.current += 1;
+    const aiSeq = ++aiStatusSeqRef.current;
     try {
-      const nextAi = await updateAiConfig(update);
-      if (aiStatusSeqRef.current === aiSeqBefore) {
-        setAiStatus(nextAi);
+      const next = await updateAiConfig(update);
+      if (aiStatusSeqRef.current === aiSeq) {
+        aiStatusRef.current = next;
+        setAiStatus(next);
       }
-      showToast(t.toasts.providerSaved);
+      showToast(t.toast.providerSaved);
+      return next;
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
       throw err;
     } finally {
+      aiMutationsInFlightRef.current -= 1;
       setBusy(false);
     }
   };
@@ -582,10 +552,11 @@ export function App() {
 
   const handleSendChat = async (message: string, isInitialSetup = false) => {
     setAiBusy(true);
-    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    const lSeq = ledgerSeqRef.current;
     try {
       const res = await sendStrategistChat(message, isInitialSetup);
-      if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
         setLedger(res.ledger);
       }
     } catch (err) {
@@ -597,10 +568,11 @@ export function App() {
   };
 
   const handleToggleRoadmapPassive = async (id: string) => {
-    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    const lSeq = ledgerSeqRef.current;
     try {
       const next = await toggleLedgerPassive(id);
-      if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
         setLedger(next);
       }
     } catch (err) {
@@ -610,12 +582,15 @@ export function App() {
 
   const handleResetLedger = async () => {
     setBusy(true);
-    const ledgerSeqBefore = ++ledgerEventSeqRef.current;
+    const lSeq = ledgerSeqRef.current;
     try {
       const next = await resetCharacterLedger();
-      if (ledgerEventSeqRef.current === ledgerSeqBefore) {
+      if (ledgerSeqRef.current === lSeq) {
+        ledgerSeqRef.current += 1;
         setLedger(next);
       }
+      setSetupPhase('paths');
+      setReconfiguring(false);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -625,28 +600,17 @@ export function App() {
 
   const handleToggleOverlay = async () => {
     try {
-      if (status?.overlay_open) {
-        await closeOverlayWindow();
-      } else {
-        const mode: OverlayMode = status?.overlay_mode === 'dock' ? 'dock' : 'overlay';
-        await openOverlayWindow(mode);
-      }
+      if (status?.overlay_open) await closeOverlayWindow();
+      else await openOverlayWindow('overlay');
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     }
   };
 
-  const handleOpenOverlayMode = async (mode: OverlayMode) => {
+  const handleToggleSecondScreen = async () => {
     try {
-      await openOverlayWindow(mode);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleCloseOverlay = async () => {
-    try {
-      await closeOverlayWindow();
+      if (status?.second_screen_open) await closeSecondScreenWindow();
+      else await openSecondScreenWindow();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     }
@@ -659,7 +623,7 @@ export function App() {
         ? `${snapshot.character.character_name} ExileTome`
         : undefined;
       await exportBuildPlanner(name);
-      showToast(t.toasts.exported);
+      showToast(t.toast.exported);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -667,342 +631,233 @@ export function App() {
     }
   };
 
-  const gamepadActive = Boolean(status?.gamepad_connected) || webGamepadConnected;
+  const handleCopyJson = async () => {
+    try {
+      await copyToClipboard(JSON.stringify({ snapshot, ledger }, null, 2));
+      showToast(t.toast.copiedJson);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const gamepadActive = Boolean(status?.gamepad_connected) || webGamepad;
   const passiveCount =
     Object.keys(snapshot.allocated_passives).length ||
     (snapshot.oauth_passive_hashes?.length ?? 0);
-  const char = snapshot.character;
-  const hasCharacter = Boolean(
-    char.character_name ||
-      char.class_or_ascendancy ||
-      char.level != null ||
-      passiveCount > 0 ||
-      Object.keys(snapshot.equipped_items).length > 0 ||
-      (snapshot.captured_gems?.length ?? 0) > 0,
-  );
-  const charMetaItems: Array<{ key: string; node: ReactNode }> = [];
-  if (char.class_or_ascendancy) {
-    charMetaItems.push({
-      key: 'class',
-      node: <span className="char-class">{char.class_or_ascendancy}</span>,
-    });
-  }
-  if (char.estimated_act != null) {
-    charMetaItems.push({
-      key: 'act',
-      node: (
-        <span>
-          {t.character.act} {char.estimated_act}
-        </span>
-      ),
-    });
-  }
-  if (char.current_scene_name) {
-    charMetaItems.push({
-      key: 'scene',
-      node: <span>{char.current_scene_name}</span>,
-    });
-  }
 
   return (
-    <div className="app-root">
-      {/* Slim 56px Top Navigation Bar */}
-      <header className="topbar">
-        <div className="topbar-left">
-          <div className="brand-lockup">
-            <BrandMark size={24} />
-            <span>
-              Exile<span className="brand-accent">Tome</span>
+    <div className="shell-root">
+      {/* Slim 46px Brass-Hairline RPG Topbar */}
+      <header className="shell-topbar">
+        <div className="shell-topbar-left">
+          <div className="shell-brand">
+            <BrandCrest size={22} />
+            <span className="shell-brand-text">
+              Exile<span className="shell-brand-gold">Tome</span>
             </span>
           </div>
 
-          <nav className="primary-tabs" aria-label="Main navigation">
+          <nav className="shell-nav" aria-label="Primary Navigation">
             <button
               type="button"
-              className={`tab-btn ${tab === 'character' ? 'active' : ''}`}
+              className={`nav-tab ${tab === 'character' ? 'is-active' : ''}`}
               aria-current={tab === 'character' ? 'page' : undefined}
               onClick={() => setTab('character')}
             >
+              <GiCrestedHelmet size={15} aria-hidden="true" />
               <span>{t.nav.character}</span>
             </button>
+
             <button
               type="button"
-              className={`tab-btn ${tab === 'strategist' ? 'active' : ''}`}
+              className={`nav-tab ${tab === 'strategist' ? 'is-active' : ''}`}
               aria-current={tab === 'strategist' ? 'page' : undefined}
               onClick={() => setTab('strategist')}
             >
+              <GiCompass size={15} aria-hidden="true" />
               <span>{t.nav.strategist}</span>
-              {ledger?.setup_completed && <span className="tab-count">AI</span>}
+              {ledger?.setup_completed && <span className="nav-pip is-gold" aria-hidden="true" />}
             </button>
+
             <button
               type="button"
-              className={`tab-btn ${tab === 'passives' ? 'active' : ''}`}
+              className={`nav-tab ${tab === 'passives' ? 'is-active' : ''}`}
               aria-current={tab === 'passives' ? 'page' : undefined}
               onClick={() => setTab('passives')}
             >
+              <GiBranchArrow size={15} aria-hidden="true" />
               <span>{t.nav.passives}</span>
-              {passiveCount > 0 && <span className="tab-count">{passiveCount}</span>}
+              {passiveCount > 0 && <span className="nav-count">{passiveCount}</span>}
             </button>
           </nav>
         </div>
 
-        <div className="topbar-right">
-          {gamepadActive && (
-            <span className="chip ok" title={t.settings.gamepadChordsSub}>
-              <Gamepad2 size={13} strokeWidth={1.75} style={{ marginRight: 4 }} aria-hidden="true" />
-              {t.status.gamepadReady}
-            </span>
-          )}
-
+        <div className="shell-topbar-right">
           <button
             type="button"
-            className={`btn btn-sm ${status?.overlay_open ? 'btn-ok' : ''}`}
+            className={`btn-rpg btn-sm ${status?.overlay_open ? 'btn-ok' : ''}`}
             onClick={() => void handleToggleOverlay()}
+            title={t.settings.cmdOverlayDesc}
           >
-            <Layers size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>{t.nav.hud}</span>
+            <Layers size={13} strokeWidth={1.75} aria-hidden="true" />
+            <span>{t.nav.overlay}</span>
           </button>
-
-          <div
-            className={`live-indicator ${apiOnline ? 'online' : 'offline'}`}
-            title={char.last_log_timestamp ?? undefined}
-          >
-            <span className="live-dot" aria-hidden="true" />
-            <span>{apiOnline ? t.status.live : t.status.offline}</span>
-          </div>
 
           <button
             type="button"
-            className="btn btn-sm"
+            className={`btn-rpg btn-sm ${status?.second_screen_open ? 'btn-ok' : ''}`}
+            onClick={() => void handleToggleSecondScreen()}
+            title={t.settings.cmdSecondScreenDesc}
+          >
+            <Monitor size={13} strokeWidth={1.75} aria-hidden="true" />
+            <span>{t.nav.secondScreen}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-rpg btn-ghost btn-sm"
             disabled={busy}
-            onClick={handleSyncLog}
+            onClick={() => void handleSyncLog()}
+            title={t.nav.sync}
+            aria-label={t.nav.sync}
           >
-            <RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>{busy ? t.status.syncing : t.status.sync}</span>
+            <RefreshCw size={13} strokeWidth={1.75} aria-hidden="true" />
+            <span className={`live-dot ${apiOnline ? 'is-ok' : 'is-err'}`} aria-hidden="true" />
           </button>
 
-          <div className="lang-toggle" role="group" aria-label="Language">
-            <button
-              type="button"
-              className={lang === 'en' ? 'active' : ''}
-              onClick={() => setLang('en')}
-            >
-              EN
-            </button>
-            <button
-              type="button"
-              className={lang === 'pt-BR' ? 'active' : ''}
-              onClick={() => setLang('pt-BR')}
-            >
-              PT
-            </button>
-          </div>
+          <button
+            type="button"
+            className="btn-rpg btn-ghost btn-sm"
+            onClick={() => {
+              setSettingsTab('commands');
+              setSettingsOpen(true);
+            }}
+            title={t.settings.title}
+          >
+            <GiGamepad size={15} className={gamepadActive ? 'pad-ready-icon' : ''} aria-hidden="true" />
+            <span>{t.nav.commands}</span>
+          </button>
 
           <button
-            ref={settingsBtnRef}
             type="button"
-            className="btn btn-ghost btn-icon"
-            aria-label={t.nav.settings}
-            aria-expanded={settingsOpen}
-            onClick={() => setActiveOverlay('settings')}
+            className="btn-lang-mini"
+            onClick={() => setLang(lang === 'pt-BR' ? 'en' : 'pt-BR')}
+            aria-label={t.settings.language}
           >
-            <Settings size={17} strokeWidth={1.75} aria-hidden="true" />
+            {lang === 'pt-BR' ? 'PT' : 'EN'}
           </button>
         </div>
       </header>
 
-      <main className="workspace">
-        <div className="workspace-inner">
-          {tab === 'character' && (
-            <>
-              <section className="char-header" aria-label="Character summary">
-                {hasCharacter ? (
-                  <>
-                    <div className="char-identity">
-                      <div className="char-title-row">
-                        <h1 className="char-name">{char.character_name ?? 'Exile'}</h1>
-                        {char.level != null && (
-                          <span className="char-level-pill">
-                            {t.character.levelShort} {char.level}
-                          </span>
-                        )}
-                        {ledger?.archetype && <span className="chip accent">{ledger.archetype}</span>}
-                      </div>
-                      {charMetaItems.length > 0 && (
-                        <div className="char-meta-row">
-                          {charMetaItems.map((item, idx) => (
-                            <Fragment key={item.key}>
-                              {idx > 0 && <span className="meta-sep">·</span>}
-                              {item.node}
-                            </Fragment>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+      {/* Zero-Scroll Main Stage */}
+      <main className="shell-stage">
+        {tab === 'character' && (
+          <CharacterView
+            lang={lang}
+            snapshot={snapshot}
+            ledger={ledger}
+            status={status}
+            busy={busy}
+            evaluatingLabel={evaluatingLabel}
+            onToggleCtrlC={() => void handleToggleCtrlC()}
+            onChangeCaptureMode={(m) => void handleChangeCaptureMode(m)}
+            onScanScreen={() => void handleScanScreen()}
+            onOpenPaste={(slot) => {
+              setPasteSlot(slot);
+              setPasteOpen(true);
+            }}
+            onRemoveItem={(slot) => void handleRemoveItem(slot)}
+            onRemoveGem={(id) => void handleRemoveGem(id)}
+            onEquipTriage={(id) => void handleEquipTriage(id)}
+            onDeleteTriage={(id) => void handleDeleteTriage(id)}
+            onToggleRoadmapPassive={(id) => void handleToggleRoadmapPassive(id)}
+            onGoStrategist={() => setTab('strategist')}
+          />
+        )}
 
-                    <div className="char-actions">
-                      <button type="button" className="btn btn-sm" onClick={handleCopyJson}>
-                        <Copy size={14} strokeWidth={1.75} aria-hidden="true" />
-                        <span>{t.status.copyJson}</span>
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <div className="char-identity">
-                    <h1 className="char-name">{t.character.emptyTitle}</h1>
-                    <div className="char-meta-row">{t.character.emptyHint}</div>
-                  </div>
-                )}
-              </section>
+        {tab === 'strategist' && (
+          <StrategistView
+            lang={lang}
+            snapshot={snapshot}
+            status={status}
+            aiStatus={aiStatus}
+            ledger={ledger}
+            busy={busy}
+            aiBusy={aiBusy}
+            setupPhase={setupPhase}
+            reconfiguring={reconfiguring}
+            onSetSetupPhase={setSetupPhase}
+            onSetReconfiguring={setReconfiguring}
+            onSaveAiConfig={handleSaveAiConfig}
+            onLaunchCliLogin={handleLaunchCliLogin}
+            onTestAi={testAiConnection}
+            onToggleCtrlC={() => void handleToggleCtrlC()}
+            onEnsureEquipMode={() => void handleChangeCaptureMode('equip')}
+            onSendChat={handleSendChat}
+            onToggleRoadmapPassive={(id) => void handleToggleRoadmapPassive(id)}
+            onResetLedger={handleResetLedger}
+          />
+        )}
 
-              <EquipmentPaperdoll
-                lang={lang}
-                snapshot={snapshot}
-                ledger={ledger}
-                status={status}
-                busy={busy}
-                evaluatingLabel={evaluatingLabel}
-                onToggleCtrlCWatcher={handleToggleCtrlCWatcher}
-                onChangeCaptureMode={handleChangeCaptureMode}
-                onScanScreen={handleScanScreen}
-                onOpenManualPaste={(slot) => {
-                  setPasteSlot(slot);
-                  setActiveOverlay('paste');
-                }}
-                onRemoveItem={handleRemoveItem}
-                onRemoveGem={handleRemoveGem}
-                onEquipTriage={handleEquipTriage}
-                onDeleteTriage={handleDeleteTriage}
-              />
-
-              {snapshot.recent_events.length > 0 && (
-                <section className="panel" style={{ gap: activityExpanded ? 10 : 0 }}>
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    style={{
-                      justifyContent: 'space-between',
-                      width: '100%',
-                      padding: '0 4px',
-                      height: 28,
-                    }}
-                    aria-expanded={activityExpanded}
-                    onClick={() => setActivityExpanded((v) => !v)}
-                  >
-                    <span className="panel-title">
-                      {activityExpanded ? (
-                        <ChevronDown size={15} strokeWidth={1.75} aria-hidden="true" />
-                      ) : (
-                        <ChevronRight size={15} strokeWidth={1.75} aria-hidden="true" />
-                      )}
-                      <span>{t.character.activity}</span>
-                      <span className="count-muted">{snapshot.recent_events.length}</span>
-                    </span>
-                    <span className="activity-time">
-                      {snapshot.recent_events[0]?.message.replace(/\s*\([^)]*\)\s*$/, '')}
-                    </span>
-                  </button>
-
-                  {activityExpanded && (
-                    <div className="activity-list">
-                      {snapshot.recent_events.slice(0, 8).map((ev, idx) => (
-                        <div key={`${ev.timestamp}-${idx}`} className="activity-row">
-                          <span className="activity-time">{ev.timestamp || '--'}</span>
-                          <span>{ev.message}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-              )}
-            </>
-          )}
-
-          {tab === 'strategist' && (
-            <StrategistView
-              lang={lang}
-              snapshot={snapshot}
-              status={status}
-              aiStatus={aiStatus}
-              ledger={ledger}
-              busy={busy}
-              aiBusy={aiBusy}
-              forceSetupStep={forceSetupStep}
-              onClearForceSetupStep={() => setForceSetupStep(null)}
-              onSaveAiConfig={handleSaveAiConfig}
-              onLaunchCliLogin={handleLaunchCliLogin}
-              onTestAi={testAiConnection}
-              onToggleCtrlCWatcher={handleToggleCtrlCWatcher}
-              onEnsureEquipMode={() => void handleChangeCaptureMode('equip')}
-              onScanScreen={handleScanScreen}
-              onSendChat={handleSendChat}
-              onToggleRoadmapPassive={handleToggleRoadmapPassive}
-              onResetLedger={handleResetLedger}
-            />
-          )}
-
-          {tab === 'passives' && (
-            <PassivesView
-              lang={lang}
-              snapshot={snapshot}
-              ledger={ledger}
-              busy={busy}
-              onExportBuild={handleExportBuild}
-              onToggleRoadmapPassive={handleToggleRoadmapPassive}
-              onOpenStrategist={() => setTab('strategist')}
-            />
-          )}
-        </div>
+        {tab === 'passives' && (
+          <PassivesView
+            lang={lang}
+            snapshot={snapshot}
+            ledger={ledger}
+            busy={busy}
+            onExportBuild={() => void handleExportBuild()}
+            onToggleRoadmapPassive={(id) => void handleToggleRoadmapPassive(id)}
+            onOpenStrategist={() => setTab('strategist')}
+          />
+        )}
       </main>
 
-      <PasteItemDialog
+      <PasteModal
         open={pasteOpen}
         lang={lang}
         defaultSlot={pasteSlot}
         captureMode={status?.capture_mode ?? 'equip'}
         busy={busy}
-        onClose={() => setActiveOverlay((prev) => (prev === 'paste' ? null : prev))}
+        onClose={() => setPasteOpen(false)}
         onCapture={handleCaptureClipboard}
         onEvaluateImage={handleEvaluateImage}
       />
 
-      <SettingsSheet
+      <SettingsModal
         open={settingsOpen}
+        initialTab={settingsTab}
         lang={lang}
         status={status}
         aiStatus={aiStatus}
         apiOnline={apiOnline}
         gamepadActive={gamepadActive}
         busy={busy}
-        onClose={() => setActiveOverlay((prev) => (prev === 'settings' ? null : prev))}
+        onClose={() => setSettingsOpen(false)}
         onSetLang={setLang}
-        onConfigureAi={() => {
-          setTab('strategist');
-          setForceSetupStep(1);
-        }}
-        onOpenOverlay={handleOpenOverlayMode}
-        onCloseOverlay={handleCloseOverlay}
-        onExportBuild={handleExportBuild}
-        onToggleCtrlC={handleToggleCtrlCWatcher}
-        onCopyJson={handleCopyJson}
+        onSaveAiConfig={handleSaveAiConfig}
+        onLaunchCliLogin={handleLaunchCliLogin}
+        onTestAi={testAiConnection}
+        onToggleOverlay={() => void handleToggleOverlay()}
+        onToggleSecondScreen={() => void handleToggleSecondScreen()}
+        onExportBuild={() => void handleExportBuild()}
+        onCopyJson={() => void handleCopyJson()}
       />
 
       {toast && (
-        <div className="toast-container">
+        <div className="toast-anchor">
           <div
-            className={`toast-bar ${toast.isError ? 'error' : ''}`}
+            className={`rpg-toast ${toast.isError ? 'is-err' : 'is-ok'}`}
             role={toast.isError ? 'alert' : 'status'}
             aria-live={toast.isError ? 'assertive' : 'polite'}
-            aria-atomic="true"
           >
             <span>{toast.text}</span>
             <button
               type="button"
-              className="toast-dismiss"
+              className="btn-icon-quiet"
               aria-label="Dismiss"
               onClick={() => setToast(null)}
             >
-              <X size={15} strokeWidth={1.75} aria-hidden="true" />
+              <X size={13} strokeWidth={2} aria-hidden="true" />
             </button>
           </div>
         </div>
